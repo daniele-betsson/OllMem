@@ -25,11 +25,23 @@ public sealed record RememberRequest : ScopedRequest
     public string? Subject { get; init; }
     public string? Predicate { get; init; }
     public string? Object { get; init; }
+
+    /// <summary>Optional project the fact belongs to.</summary>
+    public string? Project { get; init; }
+
+    /// <summary>Optional tags (at most 20).</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
 }
 
 public sealed record ExtractRequest : ScopedRequest
 {
     public string Transcript { get; init; } = "";
+
+    /// <summary>Optional project for every extracted fact.</summary>
+    public string? Project { get; init; }
+
+    /// <summary>Optional tags for every extracted fact.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
 }
 
 public sealed record RecallRequest : ScopedRequest
@@ -48,6 +60,61 @@ public sealed record RecallRequest : ScopedRequest
     /// configured <c>OllMem:Recall:MinSimilarity</c> for this request.
     /// </summary>
     public double? MinSimilarity { get; init; }
+
+    /// <summary>Only memories of this project, plus (unless StrictProject) those with no project.</summary>
+    public string? Project { get; init; }
+
+    /// <summary>With Project: leave out memories that have no project.</summary>
+    public bool StrictProject { get; init; }
+
+    /// <summary>Only memories carrying at least one of these tags.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+}
+
+/// <summary>Body of the per-memory lifecycle and label calls.</summary>
+public sealed record MemoryActionRequest
+{
+    public string Owner { get; init; } = "";
+    public string? Reason { get; init; }
+    public IReadOnlyList<string>? ReinstateHints { get; init; }
+
+    /// <summary>forget: actually erase (otherwise preview).</summary>
+    public bool Confirm { get; init; }
+
+    /// <summary>forget: also erase the versions this memory superseded.</summary>
+    public bool IncludeHistory { get; init; }
+
+    /// <summary>labels: full replacement for the tags.</summary>
+    public IReadOnlyList<string>? Tags { get; init; }
+    public IReadOnlyList<string>? Add { get; init; }
+    public IReadOnlyList<string>? Remove { get; init; }
+
+    /// <summary>labels: new project; "" clears it, null keeps it.</summary>
+    public string? Project { get; init; }
+}
+
+public sealed record SuppressRequest
+{
+    public string Owner { get; init; } = "";
+    public string Topic { get; init; } = "";
+    public string? Reason { get; init; }
+}
+
+public sealed record SuppressionDto(string Owner, string Topic, string? Reason, DateTimeOffset CreatedAt)
+{
+    public static SuppressionDto From(TopicSuppression s) => new(s.Owner, s.Topic, s.Reason, s.CreatedAt);
+}
+
+public sealed record LifecycleResponse(MemoryDto Memory, string PreviousStatus, bool Changed)
+{
+    public static LifecycleResponse From(LifecycleResult r) =>
+        new(MemoryDto.From(r.Node), r.PreviousStatus.ToString(), r.Changed);
+}
+
+public sealed record ForgetResponse(bool DryRun, int Count, IReadOnlyList<MemoryDto> Memories)
+{
+    public static ForgetResponse From(ForgetResult r) =>
+        new(r.DryRun, r.Targets.Count, r.Targets.Select(MemoryDto.From).ToList());
 }
 
 /// <summary>One memory by id with its validity window and supersession neighbours.</summary>
@@ -77,10 +144,19 @@ public sealed record MemoryPageDto(string Namespace, int Total, int Offset, IRea
 }
 
 public sealed record NamespaceStatsDto(
-    NamespaceDto Namespace, int Active, int Superseded, int Consolidated, DateTimeOffset? LastWriteAt)
+    NamespaceDto Namespace,
+    int Active,
+    int Deprioritised,
+    int Archived,
+    int Superseded,
+    int Consolidated,
+    int Forgotten,
+    int Candidates,
+    DateTimeOffset? LastWriteAt)
 {
-    public static NamespaceStatsDto From(NamespaceStats s) =>
-        new(NamespaceDto.From(s.Namespace), s.Active, s.Superseded, s.Consolidated, s.LastWriteAt);
+    public static NamespaceStatsDto From(NamespaceStats s) => new(
+        NamespaceDto.From(s.Namespace), s.Active, s.Deprioritised, s.Archived, s.Superseded,
+        s.Consolidated, s.Forgotten, s.Candidates, s.LastWriteAt);
 }
 
 /// <summary>Promote a session namespace's memories into a durable one.</summary>
@@ -96,6 +172,9 @@ public sealed record ConsolidateRequest : ScopedRequest
 
     /// <summary>Report what would be promoted without writing anything.</summary>
     public bool DryRun { get; init; }
+
+    /// <summary>Optional project for the promoted facts; by default the one the session shares.</summary>
+    public string? Project { get; init; }
 }
 
 public sealed record EdgeDto(string Subject, string Predicate, string Object)
@@ -113,11 +192,19 @@ public sealed record MemoryDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset LastAccessedAt,
     DateTimeOffset? RetiredAt,
-    Guid? SupersededBy = null)
+    Guid? SupersededBy,
+    string? Project,
+    IReadOnlyList<string> Tags,
+    string Provenance,
+    string Trust,
+    string? StatusReason,
+    IReadOnlyList<string> ReinstateHints,
+    DateTimeOffset? UpdatedAt)
 {
     public static MemoryDto From(MemoryNode n) => new(
         n.Id, n.Statement, EdgeDto.From(n.Edge), n.Status.ToString(),
-        n.BlobRef, n.AccessCount, n.CreatedAt, n.LastAccessedAt, n.RetiredAt, n.SupersededBy);
+        n.BlobRef, n.AccessCount, n.CreatedAt, n.LastAccessedAt, n.RetiredAt, n.SupersededBy,
+        n.Project, n.Tags, n.Provenance.ToString(), n.Trust.ToString(), n.StatusReason, n.ReinstateHints, n.UpdatedAt);
 }
 
 public sealed record RememberResponse(MemoryDto Memory, Guid? SupersededId, string Outcome)
@@ -169,7 +256,10 @@ public sealed record ScoredMemoryDto(
     double DecayWeight,
     double NamespaceAffinity,
     double FinalScore,
-    bool WeakMatch)
+    bool WeakMatch,
+    double LifecycleWeight,
+    double TrustWeight,
+    bool ReinstateSuggested)
 {
     public static ScoredMemoryDto From(ScoredMemory s) => new(
         MemoryDto.From(s.Node),
@@ -178,7 +268,10 @@ public sealed record ScoredMemoryDto(
         Math.Round(s.DecayWeight, 4),
         Math.Round(s.NamespaceAffinity, 4),
         Math.Round(s.FinalScore, 4),
-        s.WeakMatch);
+        s.WeakMatch,
+        Math.Round(s.LifecycleWeight, 4),
+        Math.Round(s.TrustWeight, 4),
+        s.ReinstateSuggested);
 }
 
 public sealed record KeyPairResponse(string PublicKeyHex, string PrivateKeyHex);

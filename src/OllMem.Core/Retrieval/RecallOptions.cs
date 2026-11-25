@@ -33,8 +33,21 @@ public sealed class RecallOptions
     /// </summary>
     public double WeakRelativeToTop { get; set; } = 0.75;
 
+    /// <summary>Ranking multiplier for a deprioritised memory. Default 0.2.</summary>
+    public double DeprioritisedWeight { get; set; } = 0.2;
+
+    /// <summary>
+    /// Ranking multiplier for a candidate (unconfirmed, model-derived) memory.
+    /// Default 0.9: it counts for a little less than one a person stands behind.
+    /// </summary>
+    public double CandidateWeight { get; set; } = 0.9;
+
     internal void Validate()
     {
+        if (DeprioritisedWeight is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(DeprioritisedWeight), "DeprioritisedWeight must be within [0, 1].");
+        if (CandidateWeight is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(CandidateWeight), "CandidateWeight must be within [0, 1].");
         if (MinSimilarity is < 0 or > 1)
             throw new ArgumentOutOfRangeException(nameof(MinSimilarity), "MinSimilarity must be within [0, 1].");
         if (WeakSimilarity is < 0 or > 1)

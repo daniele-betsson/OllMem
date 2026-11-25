@@ -40,6 +40,13 @@ Effort is a rough guess: **S** is a day or two, **M** is about a week, **L** is 
 
 ### Phase 1: lifecycle and control
 
+**Status (2026-11-25): implemented, not yet committed.** 1.1 through 1.4 shipped, with these differences from the plan below:
+- **Forget is an erasure, not a crypto-shred.** Encryption keys are per namespace, so one memory has no key of its own to destroy. Instead its text, triple and embedding are cleared, its encrypted blob is deleted, and a tombstone stays so git sync can't resurrect it. What forget can't reach: git history (older commits still hold the text), and audit entries written before this release (which contained statements). New audit entries carry a content digest instead of the text.
+- **Tags and project** are labels on the memory, not scopes. A project-filtered recall also returns memories with no project unless `strictProject` is set.
+- **Provenance** is how a memory got in (Remembered, Extracted or Consolidated) rather than OmniMem's asserted/concluded/retrieved, because OllMem can tell the first but not the second. **Trust** is Accepted, Candidate or Rejected. Disputed is left to the 3.2 conflict queue. A rejected memory is also archived, so it leaves the graph without the stores having to know about trust.
+- **The trust CLI** is `ollmem-mcp trust …`: the existing binary and the same store configuration, with no new executable. It refuses to run without an interactive terminal and needs a typed confirmation.
+- **Storage:** all three backends persist the new fields. SQLite migrates in place. Git merges let a forget win outright, a retirement win over reversible states, and otherwise keep the later metadata edit. Firestore queries each current status separately, so no composite index is needed. The Firestore code compiles, but its tests only run against the emulator, which wasn't available here.
+
 | # | Feature | What OmniMem does | What OllMem should do | Effort |
 |---|---|---|---|---|
 | 1.1 | **Memory lifecycle** | `ACTIVE`, `DEPRIORITISED` (0.2x weight, with `reinstate_hints` that bring a memory back when a later query mentions them), `ARCHIVED` (0x) and `forget`, which needs `confirm=true` | Extend `MemoryStatus` with `Deprioritised` and `Archived`. Add `ollmem_deprioritise`, `ollmem_archive`, `ollmem_reinstate` and `ollmem_forget`. Make `forget` **crypto-shred**: delete the blob, remove the vector, and leave a tombstone that the git sync carries to other machines. The audit chain records the deletion without the content. This plays to OllMem's security story | M |

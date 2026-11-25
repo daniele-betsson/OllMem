@@ -154,6 +154,15 @@ Rules:
   `Superseded` (it replaced an older fact). A `Refreshed` result is not a
   failure — it means the fact was already on record, possibly in different
   words, since conflicts are detected semantically as well as by triple.
+- Pass `project` (the repository name, e.g. `"ollmem"`) on `ollmem_remember`
+  for project-specific facts, and on `ollmem_recall` to focus on that project
+  (memories with no project still come back). Leave it off for facts that hold
+  everywhere.
+- When the user says to drop something: `ollmem_deprioritise` for "stop
+  bringing it up", `ollmem_archive` for "out of date", `ollmem_forget` (with
+  `confirm=true`) only when they want it erased. Results with trust
+  `Candidate` were model-derived and are unconfirmed; you can't confirm or
+  reject memories yourself — the user does that with `ollmem-mcp trust`.
 - Don't save what the repo already records (code structure, git history,
   CLAUDE.md content) or trivia only relevant to the current conversation.
 - Save at the moment you learn the fact, not in a batch at the end — sessions
@@ -186,6 +195,12 @@ twice is harmless; the second run finds nothing left to promote.
 | `ollmem_list` | Page through one exact namespace, newest first, optionally by status. |
 | `ollmem_stats` | Memory counts by status per namespace (linked owners included). |
 | `ollmem_health` | Storage backend, embedding/LLM in use (or offline fallback), recall thresholds, counts. |
+| `ollmem_deprioritise` | Turn a memory down to 0.2× without retiring it; `reinstateHints` bring it back when a query mentions them. |
+| `ollmem_archive` | Keep a memory for history only: out of recall and the graph. |
+| `ollmem_reinstate` | Bring a deprioritised or archived memory back to active. |
+| `ollmem_forget` | Erase a memory to a tombstone; previews unless `confirm=true`, `includeHistory` erases earlier versions. |
+| `ollmem_retag` | Change tags/project without re-embedding. |
+| `ollmem_suppress` / `ollmem_unsuppress` / `ollmem_suppressions` | Hide a topic from recall and the graph for an owner (and linked owners) until lifted. |
 | `ollmem_extract` | Mine a transcript for facts and store them in bulk. |
 | `ollmem_neighbors` | Traverse the knowledge graph for an entity, optionally filtered by predicate; `asOf` reads the past. |
 | `ollmem_history` | Every version of a relation over time, each with the window it was true for. |

@@ -23,4 +23,10 @@ public sealed class InMemoryBlobStore : IBlobStore
 
     public ValueTask<byte[]?> GetAsync(string blobRef, CancellationToken ct = default) =>
         ValueTask.FromResult(_blobs.GetValueOrDefault(blobRef.ToLowerInvariant()));
+
+    public ValueTask DeleteAsync(string blobRef, CancellationToken ct = default)
+    {
+        _blobs.TryRemove(blobRef.ToLowerInvariant(), out _);
+        return ValueTask.CompletedTask;
+    }
 }

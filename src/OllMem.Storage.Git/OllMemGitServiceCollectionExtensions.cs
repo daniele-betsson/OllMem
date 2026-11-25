@@ -47,6 +47,7 @@ public static class OllMemGitServiceCollectionExtensions
         services.TryAddSingleton<IBlobStore, GitBlobStore>();
         services.TryAddSingleton<IAuditLog, GitAuditLog>();
         services.TryAddSingleton<IOwnerLinkStore, GitOwnerLinkStore>();
+        services.TryAddSingleton<ISuppressionStore, GitSuppressionStore>();
         return services;
     }
 }

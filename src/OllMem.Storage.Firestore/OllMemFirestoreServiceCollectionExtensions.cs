@@ -35,6 +35,7 @@ public static class OllMemFirestoreServiceCollectionExtensions
         services.TryAddSingleton<IBlobStore, FirestoreBlobStore>();
         services.TryAddSingleton<IAuditLog, FirestoreAuditLog>();
         services.TryAddSingleton<IOwnerLinkStore, FirestoreOwnerLinkStore>();
+        services.TryAddSingleton<ISuppressionStore, FirestoreSuppressionStore>();
         return services;
     }
 }

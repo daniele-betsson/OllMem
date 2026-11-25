@@ -15,7 +15,81 @@ public enum MemoryStatus
     /// <c>ConsolidateAsync</c>. Like <see cref="Superseded"/> the row survives
     /// for history and as-of recall; it is simply no longer current.
     /// </summary>
-    Consolidated = 2
+    Consolidated = 2,
+
+    /// <summary>
+    /// Still true and still current, but turned down in recall (by
+    /// <c>RecallOptions.DeprioritisedWeight</c>) because it should stop
+    /// surfacing. Reversible; a query matching one of its reinstate hints lifts
+    /// it back to full weight.
+    /// </summary>
+    Deprioritised = 3,
+
+    /// <summary>
+    /// Kept for history but out of recall and out of the graph. Reversible.
+    /// </summary>
+    Archived = 4,
+
+    /// <summary>
+    /// Erased on request. Only a tombstone remains: the statement, triple and
+    /// embedding are cleared and the encrypted payload is deleted. The
+    /// tombstone exists so a sync from another machine cannot resurrect it.
+    /// </summary>
+    Forgotten = 5
+}
+
+public static class MemoryStatusExtensions
+{
+    /// <summary>
+    /// Part of the current state of the world: searched by recall and present
+    /// in the graph. Deprioritised memories are current, just ranked lower.
+    /// </summary>
+    public static bool IsCurrent(this MemoryStatus status) =>
+        status is MemoryStatus.Active or MemoryStatus.Deprioritised;
+
+    /// <summary>
+    /// Permanently out of the current state: replaced, consolidated or erased.
+    /// Unlike <see cref="MemoryStatus.Archived"/>, these are never reinstated.
+    /// </summary>
+    public static bool IsRetired(this MemoryStatus status) =>
+        status is MemoryStatus.Superseded or MemoryStatus.Consolidated or MemoryStatus.Forgotten;
+
+    /// <summary>The statuses that count as current, for stores that filter on them.</summary>
+    public static readonly IReadOnlyList<MemoryStatus> CurrentStatuses =
+        [MemoryStatus.Active, MemoryStatus.Deprioritised];
+}
+
+/// <summary>How a memory got into the store. Reported, never used for ranking.</summary>
+public enum MemoryProvenance
+{
+    /// <summary>Written before provenance was recorded.</summary>
+    Unknown = 0,
+
+    /// <summary>Stated explicitly by a caller through remember.</summary>
+    Remembered = 1,
+
+    /// <summary>Mined from a transcript by the fact extractor.</summary>
+    Extracted = 2,
+
+    /// <summary>Summarised out of a session by the consolidator.</summary>
+    Consolidated = 3
+}
+
+/// <summary>
+/// Whether OllMem believes a memory, separately from whether it is current.
+/// Only a person moves a memory to <see cref="Accepted"/> from
+/// <see cref="Candidate"/>, or to <see cref="Rejected"/>; no agent-facing tool can.
+/// </summary>
+public enum MemoryTrust
+{
+    /// <summary>Believed. Explicit writes, and everything written before trust existed.</summary>
+    Accepted = 0,
+
+    /// <summary>Derived by a model (extraction, consolidation) and not yet confirmed by a person.</summary>
+    Candidate = 1,
+
+    /// <summary>Judged wrong by a person. Never returned by recall or graph traversal.</summary>
+    Rejected = 2
 }
 
 /// <summary>
@@ -65,6 +139,57 @@ public sealed class MemoryNode
     /// retired; readers resolve that case from <see cref="SupersededBy"/>.
     /// </summary>
     public DateTimeOffset? RetiredAt { get; set; }
+
+    /// <summary>Optional project the memory belongs to, normalised (see <see cref="MemoryLabels"/>).</summary>
+    public string? Project { get; set; }
+
+    /// <summary>Free-form labels, normalised and de-duplicated (see <see cref="MemoryLabels"/>).</summary>
+    public IReadOnlyList<string> Tags { get; set; } = [];
+
+    /// <summary>How the memory got in. Set once at creation.</summary>
+    public MemoryProvenance Provenance { get; init; }
+
+    /// <summary>Whether OllMem believes it.</summary>
+    public MemoryTrust Trust { get; set; }
+
+    /// <summary>
+    /// Keywords that lift a deprioritised memory back to full weight when a
+    /// recall query mentions one of them.
+    /// </summary>
+    public IReadOnlyList<string> ReinstateHints { get; set; } = [];
+
+    /// <summary>Why the memory was last deprioritised, archived, forgotten or rejected.</summary>
+    public string? StatusReason { get; set; }
+
+    /// <summary>
+    /// When the memory's metadata (lifecycle state, tags, project, trust) last
+    /// changed; null if never. Lets a sync between machines keep the later edit.
+    /// </summary>
+    public DateTimeOffset? UpdatedAt { get; set; }
+
+    /// <summary>
+    /// A copy that keeps identity, namespace and timestamps but none of the
+    /// content, for <see cref="MemoryStatus.Forgotten"/>.
+    /// </summary>
+    public MemoryNode ToTombstone(DateTimeOffset at, string? reason) => new()
+    {
+        Id = Id,
+        Namespace = Namespace,
+        Statement = "",
+        Edge = new GraphEdge("forgotten", "forgotten", "forgotten"),
+        Embedding = [],
+        BlobRef = null,
+        CreatedAt = CreatedAt,
+        LastAccessedAt = LastAccessedAt,
+        AccessCount = AccessCount,
+        Status = MemoryStatus.Forgotten,
+        SupersededBy = SupersededBy,
+        RetiredAt = RetiredAt ?? at,
+        Provenance = Provenance,
+        Trust = Trust,
+        StatusReason = reason,
+        UpdatedAt = at,
+    };
 
     /// <summary>
     /// Whether this memory was the current state of the world at

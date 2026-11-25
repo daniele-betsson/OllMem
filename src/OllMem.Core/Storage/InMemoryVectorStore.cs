@@ -63,7 +63,7 @@ public sealed class InMemoryVectorStore : IVectorStore
         // Don't rely on the caller's set using a case-insensitive comparer.
         var match = new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase);
         var top = _nodes.Values
-            .Where(n => n.Status == MemoryStatus.Active
+            .Where(n => n.Status.IsCurrent()
                 && match.Contains(n.Namespace.Owner)
                 && n.Embedding.Length == queryEmbedding.Length)
             .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
@@ -79,7 +79,7 @@ public sealed class InMemoryVectorStore : IVectorStore
 
     public ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default) =>
         ValueTask.FromResult<IReadOnlyList<MemoryNode>>(
-            _nodes.Values.Where(n => n.Status == MemoryStatus.Active).ToList());
+            _nodes.Values.Where(n => n.Status.IsCurrent()).ToList());
 
     public ValueTask<IReadOnlyList<MemoryNode>> ListHistoryAsync(
         Namespace ns, CancellationToken ct = default)
@@ -113,7 +113,7 @@ public sealed class InMemoryVectorStore : IVectorStore
 
         foreach (var id in bucket.Keys)
         {
-            if (_nodes.TryGetValue(id, out var node) && node.Status == MemoryStatus.Active)
+            if (_nodes.TryGetValue(id, out var node) && node.Status.IsCurrent())
                 yield return node;
         }
     }

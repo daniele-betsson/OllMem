@@ -19,6 +19,7 @@ public sealed class FirestoreStoreContext
     public string AuditCollection { get; }
     public string MetaCollection { get; }
     public string OwnerLinksCollection { get; }
+    public string SuppressionsCollection { get; }
 
     public FirestoreStoreContext(FirestoreStoreOptions options)
     {
@@ -32,6 +33,7 @@ public sealed class FirestoreStoreContext
         AuditCollection = $"{prefix}_audit";
         MetaCollection = $"{prefix}_meta";
         OwnerLinksCollection = $"{prefix}_owner_links";
+        SuppressionsCollection = $"{prefix}_suppressions";
 
         var builder = new FirestoreDbBuilder
         {
@@ -50,4 +52,5 @@ public sealed class FirestoreStoreContext
     public CollectionReference Audit => Db.Collection(AuditCollection);
     public DocumentReference AuditTip => Db.Collection(MetaCollection).Document("audit_tip");
     public CollectionReference OwnerLinks => Db.Collection(OwnerLinksCollection);
+    public CollectionReference Suppressions => Db.Collection(SuppressionsCollection);
 }

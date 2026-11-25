@@ -41,6 +41,11 @@ curl -s -X POST $BASE/v1/remember -H 'Content-Type: application/json' -d '{
 knowledge graph (`user → prefers → dark mode`) — include them and OllMem can
 also *update* this fact later when it changes.
 
+Add `"project":"ollmem"` and `"tags":["ui","settings"]` to label it. Both are
+stored lower-cased, at most 20 tags per memory. A recall can then ask for one
+project's memories (see [Labels and filters](#labels-and-filters)). Saying the
+same thing again with new tags adds them to the existing memory.
+
 ## Let OllMem find the facts (`/v1/extract`)
 
 Paste in a raw conversation; OllMem picks out the facts on its own:
@@ -198,6 +203,90 @@ throwaway task state. Without one, every session memory is promoted as-is —
 the safe default, since the target scope's own conflict resolution still
 merges restatements.
 
+## Labels and filters
+
+Recall takes `project`, `tags` and `strictProject`:
+
+```bash
+curl -s -X POST $BASE/v1/recall -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"agent","scopeId":"claude-code",
+  "query":"how do deploys run","project":"weave"
+}'
+```
+
+- `project` returns that project's memories **plus memories with no project**,
+  because those are usually general preferences and lessons that apply
+  everywhere. Add `"strictProject":true` to leave the unlabelled ones out.
+- `tags` returns memories carrying at least one of the given tags.
+
+Change a memory's labels later without re-embedding it:
+
+```bash
+curl -s -X POST $BASE/v1/memories/<id>/labels -H 'Content-Type: application/json' \
+  -d '{"owner":"demo","add":["ci"],"remove":["wip"]}'       # or "tags":[...] to replace, "project":"" to clear
+```
+
+## When memory is wrong or unwanted
+
+Memory isn't binary. "Forget about X" usually means "stop bringing it up", not
+"destroy it", so there are four levels:
+
+| Call | What happens | Undo |
+|------|--------------|------|
+| `POST /v1/memories/<id>/deprioritise` with a `reason` | Still true and current, but ranks at a fifth of its weight. `reinstateHints` (keywords) bring it back at full weight when a later question mentions one, flagged `reinstateSuggested` | `reinstate` |
+| `POST /v1/memories/<id>/archive` | Kept for history, but out of recall and out of the graph | `reinstate` |
+| `POST /v1/suppressions` with a `topic` | Every memory mentioning the topic is hidden from recall and the graph, on every machine, until lifted. Nothing is deleted | `DELETE /v1/suppressions?owner=…&topic=…` |
+| `POST /v1/memories/<id>/forget` | **Erased.** The text, triple and embedding are cleared and the encrypted payload is deleted. Only a tombstone stays, so a sync from another machine can't bring it back. Without `"confirm":true` this only previews what would go; `"includeHistory":true` also erases the earlier versions it replaced | none |
+
+`reinstate` is refused for a superseded or forgotten memory, for one a person
+rejected (see below), and when a newer memory has taken over the same
+relationship in the meantime. Archive or forget that one first.
+
+What forgetting can't reach:
+
+- **Git storage keeps history.** The memory leaves the working tree and every
+  later commit, but older commits still hold its text until you rewrite the
+  repository's history.
+- **The audit log never held the text.** Since this release a creation entry
+  records a content fingerprint instead of the statement. Entries written by
+  older versions still contain their statements, and the hash chain means they
+  can't be edited without the log reporting tampering.
+
+## Trust: which memories a person stands behind
+
+Every memory records how it got in (`provenance`) and whether OllMem believes
+it (`trust`):
+
+| Provenance | Starts as | Why |
+|------------|-----------|-----|
+| `Remembered` (you or an agent called remember) | `Accepted` | Someone stated it explicitly |
+| `Extracted` (mined from a transcript) | `Candidate` | A model's reading of a conversation |
+| `Consolidated` (summarised from a session) | `Candidate`, or `Accepted` when it repeats an accepted session memory word for word | A rephrased summary is the model's conclusion |
+| `Unknown` | `Accepted` | Written before provenance existed |
+
+A `Candidate` ranks at 0.9× (about as if it were a little older); it is never
+hidden. A `Rejected` memory never comes back in recall or the graph.
+
+**Only a person changes trust.** There is no MCP tool or API endpoint for it, so
+an agent can't promote its own conclusions. From a terminal, against the same
+store your MCP server uses (same environment variables):
+
+```bash
+ollmem-mcp trust list                              # unconfirmed candidates
+ollmem-mcp trust confirm <id>                      # type the last 6 characters of the id to confirm
+ollmem-mcp trust reject <id> --reason "wrong city" # leaves recall and the graph
+ollmem-mcp trust restore <id>                      # undo a rejection
+ollmem-mcp trust confirm-all --owner <owner>       # type the count to confirm them all
+ollmem-mcp trust list --owner <owner> --rejected
+```
+
+Changes refuse to run without an interactive terminal, which is how an agent's
+tool call runs. That stops an agent acting on its own; it isn't a security
+boundary against an agent you've given a shell that deliberately fakes a
+terminal. Your client's permission prompt is what covers that case. If you'd
+rather trust the model, set `OllMem:Trust:AcceptDerivedFacts`
+(see [configuration](configuration.md#trust-and-lifecycle-weights)).
+
 ## Explore the knowledge graph (`/v1/neighbors`)
 
 See everything OllMem currently believes about an entity:
@@ -332,7 +421,13 @@ chain visibly.
 | `POST /v1/extract` | Read a transcript and save the facts it finds |
 | `POST /v1/recall` | Search memories by meaning (add `asOf` to search the past, `minSimilarity` for a relevance floor) |
 | `GET  /v1/memories/{id}` | One memory by id, any status, with what it replaced and what replaced it |
-| `GET  /v1/memories` | Page through one namespace's memories, newest first, optionally by status |
+| `GET  /v1/memories` | Page through one namespace's memories, newest first, optionally by `status`, `trust`, `project` |
+| `POST /v1/memories/{id}/deprioritise` | Turn a memory down in recall (needs `reason`; optional `reinstateHints`) |
+| `POST /v1/memories/{id}/archive` | Take a memory out of recall and the graph, keeping it for history |
+| `POST /v1/memories/{id}/reinstate` | Bring a deprioritised or archived memory back |
+| `POST /v1/memories/{id}/forget` | Erase a memory (preview unless `confirm`; `includeHistory` erases earlier versions too) |
+| `POST /v1/memories/{id}/labels` | Change tags (`tags`, or `add`/`remove`) and `project` |
+| `GET/POST/DELETE /v1/suppressions` | List, add or lift topic suppressions |
 | `GET  /v1/stats` | Memory counts by status for every namespace of an owner |
 | `GET  /v1/neighbors` | List an entity's relationships (add `asOf` for the past) |
 | `GET  /v1/history` | The full timeline of one relationship |
@@ -349,12 +444,18 @@ these memory tools with zero extra code:
 
 | Tool | What the assistant can do with it |
 |------|-----------------------------------|
-| `ollmem_remember` | Save one fact |
-| `ollmem_extract` | Save all facts from a conversation |
-| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `compact` returns ids and snippets only) |
+| `ollmem_remember` | Save one fact (optionally with `project` and `tags`) |
+| `ollmem_extract` | Save all facts from a conversation (they start as unconfirmed candidates) |
+| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `project`/`tags` filter, `compact` returns ids and snippets only) |
 | `ollmem_get` | Fetch one memory by id, with what it replaced and what replaced it |
 | `ollmem_list` | Page through one namespace's memories |
-| `ollmem_stats` | Count memories per namespace |
+| `ollmem_stats` | Count memories per namespace, by status, with open candidates |
+| `ollmem_deprioritise` | Stop a memory surfacing without deleting it |
+| `ollmem_archive` | Keep a memory for history only |
+| `ollmem_reinstate` | Bring a deprioritised or archived memory back |
+| `ollmem_forget` | Erase a memory (previews unless `confirm=true`) |
+| `ollmem_retag` | Change a memory's tags or project |
+| `ollmem_suppress` / `ollmem_unsuppress` / `ollmem_suppressions` | Hide a whole topic, lift it, list what's hidden |
 | `ollmem_health` | Which storage and models are actually in use, and the recall thresholds |
 | `ollmem_neighbors` | Browse what it knows about something |
 | `ollmem_history` | See how something changed, and when |
@@ -362,6 +463,9 @@ these memory tools with zero extra code:
 | `ollmem_link_owners` | Declare two owner ids to be the same person |
 | `ollmem_unlink_owners` | Undo a link |
 | `ollmem_linked_owners` | List every owner id linked to one |
+
+There are deliberately no tools for trust: confirming or rejecting a memory is
+done by a person with `ollmem-mcp trust` (see [Trust](#trust-which-memories-a-person-stands-behind)).
 
 For Claude Desktop, add this to `claude_desktop_config.json`:
 

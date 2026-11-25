@@ -69,12 +69,7 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
         for (var i = 0; i < candidates.Count; i += InFilterChunkSize)
         {
             var chunk = candidates.Skip(i).Take(InFilterChunkSize).ToList();
-            var snapshot = await _ctx.Memories
-                .WhereIn("owner", chunk)
-                .WhereEqualTo("status", (int)MemoryStatus.Active)
-                .GetSnapshotAsync(ct);
-
-            foreach (var doc in snapshot.Documents)
+            foreach (var doc in await CurrentDocumentsAsync(_ctx.Memories.WhereIn("owner", chunk), ct))
             {
                 // Chunks may overlap on casing variants of the same owner.
                 if (!seen.Add(doc.Id))
@@ -95,20 +90,12 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
     public async ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(
         Namespace ns, CancellationToken ct = default)
     {
-        var snapshot = await _ctx.Memories
-            .WhereEqualTo("namespaceKey", ns.Key)
-            .WhereEqualTo("status", (int)MemoryStatus.Active)
-            .GetSnapshotAsync(ct);
-        return snapshot.Documents.Select(ToNode).ToList();
+        var docs = await CurrentDocumentsAsync(_ctx.Memories.WhereEqualTo("namespaceKey", ns.Key), ct);
+        return docs.Select(ToNode).ToList();
     }
 
-    public async ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default)
-    {
-        var snapshot = await _ctx.Memories
-            .WhereEqualTo("status", (int)MemoryStatus.Active)
-            .GetSnapshotAsync(ct);
-        return snapshot.Documents.Select(ToNode).ToList();
-    }
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default) =>
+        (await CurrentDocumentsAsync(_ctx.Memories, ct)).Select(ToNode).ToList();
 
     public async ValueTask<IReadOnlyList<MemoryNode>> ListHistoryAsync(
         Namespace ns, CancellationToken ct = default)
@@ -156,7 +143,7 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
     public ValueTask AddAsync(Namespace ns, MemoryNode node, CancellationToken ct = default) =>
         UpsertAsync(node, ct);
 
-    // Superseding flips status to 1, which graph queries already exclude, so the
+    // Retiring or archiving moves status out of the current set, which graph queries exclude, so the
     // edge "disappears" without losing the document (history is preserved, REQ-4.1).
     public ValueTask RemoveAsync(Namespace ns, Guid nodeId, CancellationToken ct = default) =>
         ValueTask.CompletedTask;
@@ -166,13 +153,11 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
     {
         Query query = _ctx.Memories
             .WhereEqualTo("namespaceKey", ns.Key)
-            .WhereEqualTo("subject", subject.Trim().ToLowerInvariant())
-            .WhereEqualTo("status", (int)MemoryStatus.Active);
+            .WhereEqualTo("subject", subject.Trim().ToLowerInvariant());
         if (predicate is not null)
             query = query.WhereEqualTo("predicate", predicate.Trim().ToLowerInvariant());
 
-        var snapshot = await query.GetSnapshotAsync(ct);
-        return snapshot.Documents
+        return (await CurrentDocumentsAsync(query, ct))
             .Select(d => new GraphEdge(
                 d.GetValue<string>("subject"), d.GetValue<string>("predicate"), d.GetValue<string>("object")))
             .ToList();
@@ -181,14 +166,31 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
     public async ValueTask<Guid?> FindByRelationAsync(
         Namespace ns, string subject, string predicate, CancellationToken ct = default)
     {
-        var snapshot = await _ctx.Memories
+        var query = _ctx.Memories
             .WhereEqualTo("namespaceKey", ns.Key)
             .WhereEqualTo("subject", subject.Trim().ToLowerInvariant())
-            .WhereEqualTo("predicate", predicate.Trim().ToLowerInvariant())
-            .WhereEqualTo("status", (int)MemoryStatus.Active)
-            .Limit(1)
-            .GetSnapshotAsync(ct);
-        return snapshot.Count == 0 ? null : Guid.Parse(snapshot.Documents[0].Id);
+            .WhereEqualTo("predicate", predicate.Trim().ToLowerInvariant());
+        foreach (var status in MemoryStatusExtensions.CurrentStatuses)
+        {
+            var snapshot = await query.WhereEqualTo("status", (int)status).Limit(1).GetSnapshotAsync(ct);
+            if (snapshot.Count > 0)
+                return Guid.Parse(snapshot.Documents[0].Id);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The documents of <paramref name="query"/> whose status is current. One
+    /// equality query per current status keeps every query on single-field
+    /// indexes, so no composite index has to be provisioned.
+    /// </summary>
+    private static async Task<IReadOnlyList<DocumentSnapshot>> CurrentDocumentsAsync(Query query, CancellationToken ct)
+    {
+        var docs = new List<DocumentSnapshot>();
+        foreach (var status in MemoryStatusExtensions.CurrentStatuses)
+            docs.AddRange((await query.WhereEqualTo("status", (int)status).GetSnapshotAsync(ct)).Documents);
+        return docs;
     }
 
     private static MemoryNode ToNode(DocumentSnapshot doc) =>

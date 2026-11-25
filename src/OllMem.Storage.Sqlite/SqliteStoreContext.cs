@@ -93,6 +93,14 @@ public sealed class SqliteStoreContext
             );
             CREATE INDEX IF NOT EXISTS ix_audit_ns ON audit (namespace_key);
 
+            CREATE TABLE IF NOT EXISTS suppressions (
+                owner      TEXT NOT NULL,
+                topic      TEXT NOT NULL,
+                reason     TEXT,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (owner, topic)
+            );
+
             CREATE TABLE IF NOT EXISTS owner_links (
                 owner_a TEXT NOT NULL,
                 owner_b TEXT NOT NULL,
@@ -111,10 +119,25 @@ public sealed class SqliteStoreContext
     /// </summary>
     private static void Migrate(SqliteConnection conn)
     {
-        if (!ColumnExists(conn, "memories", "retired_at"))
+        // Nullable, so rows written before a column existed read back as the
+        // honest default: no project or tags, Unknown provenance, Accepted trust.
+        foreach (var (column, type) in new[]
         {
+            ("retired_at", "TEXT"),
+            ("project", "TEXT"),
+            ("tags", "TEXT"),
+            ("provenance", "INTEGER"),
+            ("trust", "INTEGER"),
+            ("reinstate_hints", "TEXT"),
+            ("status_reason", "TEXT"),
+            ("updated_at", "TEXT"),
+        })
+        {
+            if (ColumnExists(conn, "memories", column))
+                continue;
+
             using var alter = conn.CreateCommand();
-            alter.CommandText = "ALTER TABLE memories ADD COLUMN retired_at TEXT";
+            alter.CommandText = $"ALTER TABLE memories ADD COLUMN {column} {type}";
             alter.ExecuteNonQuery();
         }
     }

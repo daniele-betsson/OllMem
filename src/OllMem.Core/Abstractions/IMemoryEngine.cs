@@ -37,6 +37,23 @@ public readonly record struct ConsolidateResult(
     IReadOnlyList<Guid> RetiredSessionIds,
     bool DryRun);
 
+/// <summary>Labels attached to memories at write time.</summary>
+/// <param name="Project">The project the memories belong to; null for none.</param>
+/// <param name="Tags">Free-form tags; normalised and de-duplicated.</param>
+public sealed record WriteLabels(string? Project = null, IReadOnlyList<string>? Tags = null);
+
+/// <summary>Narrows a recall to memories carrying certain labels.</summary>
+/// <param name="Project">
+/// Only memories of this project, plus (unless <paramref name="StrictProject"/>)
+/// memories with no project at all, which are usually general preferences and lessons.
+/// </param>
+/// <param name="Tags">Only memories carrying at least one of these tags.</param>
+/// <param name="StrictProject">Exclude memories that have no project.</param>
+public sealed record RecallFilter(
+    string? Project = null,
+    IReadOnlyList<string>? Tags = null,
+    bool StrictProject = false);
+
 /// <summary>One memory with everything known about its place in history.</summary>
 /// <param name="Node">The memory itself.</param>
 /// <param name="ValidFrom">When it became the current state (its creation).</param>
@@ -56,22 +73,47 @@ public sealed record MemoryDetail(
 /// <param name="Offset">The offset this page starts at.</param>
 public sealed record MemoryPage(IReadOnlyList<MemoryNode> Items, int Total, int Offset);
 
-/// <summary>Memory counts for one namespace, by status.</summary>
+/// <summary>Memory counts for one namespace, by status, plus how many await confirmation.</summary>
 public sealed record NamespaceStats(
     Namespace Namespace,
     int Active,
+    int Deprioritised,
+    int Archived,
     int Superseded,
     int Consolidated,
+    int Forgotten,
+    int Candidates,
     DateTimeOffset? LastWriteAt)
 {
-    public int Total => Active + Superseded + Consolidated;
+    public int Total => Active + Deprioritised + Archived + Superseded + Consolidated + Forgotten;
 }
+
+/// <summary>What a lifecycle call did.</summary>
+/// <param name="Node">The memory after the call.</param>
+/// <param name="PreviousStatus">Its status before the call.</param>
+/// <param name="Changed">False when it was already in the requested state.</param>
+public sealed record LifecycleResult(MemoryNode Node, MemoryStatus PreviousStatus, bool Changed);
+
+/// <summary>What a forget did, or would do.</summary>
+/// <param name="Targets">
+/// The memories erased (or, for a dry run, that would be erased) — their
+/// content as it was, so a preview shows what is about to go.
+/// </param>
+/// <param name="DryRun">Whether this was a preview that changed nothing.</param>
+public sealed record ForgetResult(IReadOnlyList<MemoryNode> Targets, bool DryRun);
 
 /// <summary>
 /// High-level orchestrator that ties the hybrid datastore, extraction,
 /// encryption, audit and reranking together — the surface the SDKs and API
 /// sit on top of.
 /// </summary>
+/// <remarks>
+/// Calls that address one memory by id take the caller's <c>owner</c> and
+/// return null when the id is unknown or belongs to an owner the caller can't
+/// see. <c>includeLinkedOwners</c> lets an owner act on its linked owners'
+/// memories, as recall reads them; callers authenticated by signature pass
+/// false, since linking is not an authenticated operation.
+/// </remarks>
 public interface IMemoryEngine
 {
     /// <summary>Store a single explicit fact, resolving conflicts (REQ-2.2).</summary>
@@ -79,20 +121,24 @@ public interface IMemoryEngine
         Namespace ns,
         string statement,
         GraphEdge? edge = null,
+        WriteLabels? labels = null,
         CancellationToken ct = default);
 
     /// <summary>
     /// Auto-extract facts from a transcript and store them (REQ-2.1). Returns
-    /// the results for each fact persisted.
+    /// the results for each fact persisted. Extracted facts start as
+    /// <see cref="MemoryTrust.Candidate"/> unless configured otherwise.
     /// </summary>
     ValueTask<IReadOnlyList<RememberResult>> ExtractAndStoreAsync(
         Namespace ns,
         string transcript,
+        WriteLabels? labels = null,
         CancellationToken ct = default);
 
     /// <summary>
     /// Hybrid recall: semantic search + time-aware reranking (REQ-4.2).
     /// Updates access stats for returned nodes (feeding the decay model).
+    /// Suppressed topics and rejected memories are never returned.
     /// </summary>
     /// <param name="asOf">
     /// Answer as the memory stood at this instant instead of now: facts
@@ -104,26 +150,21 @@ public interface IMemoryEngine
     /// Drop results below this raw similarity, overriding
     /// <c>RecallOptions.MinSimilarity</c> for this call. Null uses the configured floor.
     /// </param>
+    /// <param name="filter">Optional project and tag filter.</param>
     ValueTask<IReadOnlyList<ScoredMemory>> RecallAsync(
         Namespace ns,
         string query,
         int topK = 5,
         DateTimeOffset? asOf = null,
         double? minSimilarity = null,
+        RecallFilter? filter = null,
         CancellationToken ct = default);
 
     /// <summary>
     /// One memory by id, whatever its status, with its validity window and the
-    /// memories either side of it in its supersession chain. Returns null when
-    /// the id is unknown or belongs to an owner the caller cannot see. Reading
-    /// a memory this way does not count as an access.
+    /// memories either side of it in its supersession chain. Reading a memory
+    /// this way does not count as an access.
     /// </summary>
-    /// <param name="owner">The caller's owner identity.</param>
-    /// <param name="includeLinkedOwners">
-    /// Also allow memories of owners linked to <paramref name="owner"/>, as
-    /// recall does. Callers authenticated by signature pass false, since
-    /// linking is not an authenticated operation.
-    /// </param>
     ValueTask<MemoryDetail?> GetAsync(
         string owner,
         Guid id,
@@ -132,13 +173,15 @@ public interface IMemoryEngine
 
     /// <summary>
     /// Page through one namespace's memories, newest first, optionally filtered
-    /// by status. Listing does not count as an access.
+    /// by status, trust and project. Listing does not count as an access.
     /// </summary>
     ValueTask<MemoryPage> ListAsync(
         Namespace ns,
         MemoryStatus? status = null,
         int offset = 0,
         int limit = 50,
+        MemoryTrust? trust = null,
+        string? project = null,
         CancellationToken ct = default);
 
     /// <summary>
@@ -149,6 +192,116 @@ public interface IMemoryEngine
         string owner,
         bool includeLinkedOwners = true,
         CancellationToken ct = default);
+
+    // ---- Lifecycle ------------------------------------------------------------
+
+    /// <summary>
+    /// Turn an active memory down in recall without retiring it. When a later
+    /// query mentions one of <paramref name="reinstateHints"/>, the memory
+    /// comes back at full weight and is flagged as a reinstate candidate.
+    /// Calling it again on a deprioritised memory updates the reason and hints.
+    /// </summary>
+    ValueTask<LifecycleResult?> DeprioritiseAsync(
+        string owner,
+        Guid id,
+        string reason,
+        IReadOnlyList<string>? reinstateHints = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>Keep a memory for history but take it out of recall and the graph.</summary>
+    ValueTask<LifecycleResult?> ArchiveAsync(
+        string owner,
+        Guid id,
+        string? reason = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Bring a deprioritised or archived memory back to active. Refused for a
+    /// retired memory, for one a person rejected, and when a newer memory has
+    /// taken over its relation in the meantime.
+    /// </summary>
+    ValueTask<LifecycleResult?> ReinstateAsync(
+        string owner,
+        Guid id,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Erase a memory's content: its statement, triple and embedding are
+    /// cleared, its encrypted payload is deleted, and a tombstone stays so a
+    /// sync can't bring it back. With <paramref name="includeHistory"/> every
+    /// earlier version it superseded is erased too. With
+    /// <paramref name="dryRun"/> nothing changes and the result shows what would go.
+    /// </summary>
+    ValueTask<ForgetResult?> ForgetAsync(
+        string owner,
+        Guid id,
+        bool includeHistory = false,
+        bool dryRun = false,
+        string? reason = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Change a memory's labels without re-embedding it. <paramref name="tags"/>
+    /// replaces the set (an empty list clears it); otherwise <paramref name="add"/>
+    /// and <paramref name="remove"/> adjust it. <paramref name="project"/> null
+    /// keeps the project, an empty string clears it.
+    /// </summary>
+    ValueTask<MemoryNode?> RetagAsync(
+        string owner,
+        Guid id,
+        IReadOnlyList<string>? tags = null,
+        IReadOnlyList<string>? add = null,
+        IReadOnlyList<string>? remove = null,
+        string? project = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    // ---- Topic suppression ----------------------------------------------------
+
+    /// <summary>
+    /// Keep every memory mentioning <paramref name="topic"/> out of recall and
+    /// graph traversal for this owner (and the owners linked to it) until lifted.
+    /// </summary>
+    ValueTask<TopicSuppression> SuppressTopicAsync(
+        string owner, string topic, string? reason = null, CancellationToken ct = default);
+
+    /// <summary>Lift a suppression; returns whether one existed.</summary>
+    ValueTask<bool> UnsuppressTopicAsync(string owner, string topic, CancellationToken ct = default);
+
+    /// <summary>The suppressions that apply to an owner, its linked owners' included.</summary>
+    ValueTask<IReadOnlyList<TopicSuppression>> ListSuppressionsAsync(
+        string owner, bool includeLinkedOwners = true, CancellationToken ct = default);
+
+    // ---- Trust: for a person, never exposed to agents -------------------------
+
+    /// <summary>
+    /// Memories with the given trust: across every owner when
+    /// <paramref name="owner"/> is null (current memories only), or every
+    /// memory of that owner whatever its status.
+    /// </summary>
+    ValueTask<IReadOnlyList<MemoryNode>> ListByTrustAsync(
+        MemoryTrust trust, string? owner = null, CancellationToken ct = default);
+
+    /// <summary>A person confirms a candidate: it becomes <see cref="MemoryTrust.Accepted"/>.</summary>
+    ValueTask<MemoryNode?> ConfirmAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>
+    /// A person judges a memory wrong: it becomes <see cref="MemoryTrust.Rejected"/>
+    /// and, if current, archived, so it leaves recall and the graph.
+    /// </summary>
+    ValueTask<MemoryNode?> RejectAsync(Guid id, string reason, CancellationToken ct = default);
+
+    /// <summary>
+    /// Undo a rejection: the memory goes back to the trust it starts with for
+    /// its provenance, and back to active if nothing has taken its relation.
+    /// </summary>
+    ValueTask<MemoryNode?> RestoreAsync(Guid id, CancellationToken ct = default);
+
+    // ---- Graph, history, consolidation, owners --------------------------------
 
     /// <summary>Graph traversal: outgoing relationships for an entity (REQ-3.1).</summary>
     /// <param name="asOf">Traverse the graph as it stood at this instant instead of now.</param>
@@ -162,7 +315,7 @@ public interface IMemoryEngine
     /// <summary>
     /// Every version of a relation over time, oldest first, each with the
     /// window during which it was the current state (REQ-4.1 keeps the
-    /// superseded versions that make this possible).
+    /// superseded versions that make this possible). Forgotten versions are left out.
     /// </summary>
     ValueTask<IReadOnlyList<MemoryHistoryEntry>> HistoryAsync(
         Namespace ns,
@@ -179,10 +332,15 @@ public interface IMemoryEngine
     /// <param name="source">A session-scoped namespace to drain.</param>
     /// <param name="target">An agent- or user-scoped namespace owned by the same owner.</param>
     /// <param name="dryRun">Preview the facts without writing anything.</param>
+    /// <param name="labels">
+    /// Labels for the promoted facts. When null, they inherit the project the
+    /// session memories share, if they all share one.
+    /// </param>
     ValueTask<ConsolidateResult> ConsolidateAsync(
         Namespace source,
         Namespace target,
         bool dryRun = false,
+        WriteLabels? labels = null,
         CancellationToken ct = default);
 
     /// <summary>

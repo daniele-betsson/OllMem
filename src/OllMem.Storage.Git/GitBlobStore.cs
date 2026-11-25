@@ -56,6 +56,31 @@ public sealed class GitBlobStore : IBlobStore
         }
     }
 
+    /// <remarks>
+    /// The file leaves the working tree and the next commit; earlier commits
+    /// still hold the encrypted bytes until the repository's history is rewritten.
+    /// </remarks>
+    public async ValueTask DeleteAsync(string blobRef, CancellationToken ct = default)
+    {
+        var path = PathFor(blobRef.ToLowerInvariant());
+        if (path is null)
+            return;
+
+        await _ctx.Gate.WaitAsync(ct);
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+                _ctx.NotifyChanged();
+            }
+        }
+        finally
+        {
+            _ctx.Gate.Release();
+        }
+    }
+
     // Fan out over a two-hex-char prefix directory so no single directory has
     // to hold every blob. Non-hex refs can't be ours (and must never be able
     // to escape the blobs directory), so they resolve to null.

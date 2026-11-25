@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace OllMem.Mcp;
@@ -15,7 +16,7 @@ namespace OllMem.Mcp;
 /// remaining parameters form the tool's input schema.
 /// </summary>
 [McpServerToolType]
-public static class OllMemMemoryTools
+public static partial class OllMemMemoryTools
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -36,6 +37,9 @@ public static class OllMemMemoryTools
         [Description("Optional relationship subject, e.g. 'user'.")] string? subject = null,
         [Description("Optional relationship predicate, e.g. 'lives in'.")] string? predicate = null,
         [Description("Optional relationship object, e.g. 'San Francisco'.")] string? @object = null,
+        [Description("Optional project the fact belongs to, e.g. the repository name. Recall can filter on it.")]
+        string? project = null,
+        [Description("Optional tags (at most 20), e.g. ['docker', 'ci'].")] string[]? tags = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
@@ -48,7 +52,7 @@ public static class OllMemMemoryTools
             edge = GraphEdge.Create(subject!, predicate!, @object!);
         }
 
-        var result = await engine.RememberAsync(ns, statement, edge, ct);
+        var result = await Run(() => engine.RememberAsync(ns, statement, edge, Labels(project, tags), ct));
         return Serialize(new
         {
             stored = ToMemory(result.Node),
@@ -60,17 +64,20 @@ public static class OllMemMemoryTools
     [McpServerTool(Name = "ollmem_extract")]
     [Description("Automatically extract standalone facts, preferences and state changes from a raw conversation " +
                  "transcript and store them. Returns the facts that were persisted. Use lines like 'User: ...' " +
-                 "so the agent's own utterances are ignored.")]
+                 "so the agent's own utterances are ignored. Extracted facts start as unconfirmed candidates " +
+                 "(trust 'Candidate'), ranked a little lower until a person confirms them.")]
     public static async Task<string> ExtractAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
         [Description("Memory tier: user, agent, or session.")] string scope,
         [Description("Identifier within the scope.")] string scopeId,
         [Description("Raw conversation transcript to mine for facts.")] string transcript,
+        [Description("Optional project for every extracted fact.")] string? project = null,
+        [Description("Optional tags for every extracted fact.")] string[]? tags = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
-        var results = await engine.ExtractAndStoreAsync(ns, transcript, ct);
+        var results = await Run(() => engine.ExtractAndStoreAsync(ns, transcript, Labels(project, tags), ct));
         return Serialize(new
         {
             count = results.Count,
@@ -100,11 +107,18 @@ public static class OllMemMemoryTools
         [Description("Optional relevance floor (0-1): drop results whose raw similarity is below it. " +
                      "Overrides the server's configured floor for this call.")] double? minSimilarity = null,
         [Description("Return only id, namespace, a short snippet and the scores. Default false.")] bool compact = false,
+        [Description("Optional project filter: memories of this project plus memories with no project.")]
+        string? project = null,
+        [Description("With project: leave out memories that have no project. Default false.")] bool strictProject = false,
+        [Description("Optional tag filter: only memories carrying at least one of these tags.")] string[]? tags = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
-        var results = await engine.RecallAsync(
-            ns, query, Math.Clamp(topK, 1, 100), ParseAsOf(asOf), minSimilarity, ct);
+        var filter = project is null && tags is null && !strictProject
+            ? null
+            : new RecallFilter(project, tags, strictProject);
+        var results = await Run(() => engine.RecallAsync(
+            ns, query, Math.Clamp(topK, 1, 100), ParseAsOf(asOf), minSimilarity, filter, ct));
 
         if (compact)
         {
@@ -116,6 +130,9 @@ public static class OllMemMemoryTools
                 similarity = Math.Round(s.Similarity, 4),
                 finalScore = Math.Round(s.FinalScore, 4),
                 weakMatch = s.WeakMatch,
+                status = s.Node.Status == MemoryStatus.Active ? null : s.Node.Status.ToString(),
+                trust = s.Node.Trust == MemoryTrust.Accepted ? null : s.Node.Trust.ToString(),
+                reinstateSuggested = s.ReinstateSuggested ? true : (bool?)null,
             }));
         }
 
@@ -128,6 +145,9 @@ public static class OllMemMemoryTools
             namespaceAffinity = Math.Round(s.NamespaceAffinity, 4),
             finalScore = Math.Round(s.FinalScore, 4),
             weakMatch = s.WeakMatch,
+            lifecycleWeight = s.LifecycleWeight == 1.0 ? (double?)null : Math.Round(s.LifecycleWeight, 4),
+            trustWeight = s.TrustWeight == 1.0 ? (double?)null : Math.Round(s.TrustWeight, 4),
+            reinstateSuggested = s.ReinstateSuggested ? true : (bool?)null,
         }));
     }
 
@@ -141,9 +161,7 @@ public static class OllMemMemoryTools
         [Description("The memory id (a GUID).")] string id,
         CancellationToken ct = default)
     {
-        if (!Guid.TryParse(id, out var memoryId))
-            throw new ArgumentException("id must be a GUID.", nameof(id));
-
+        var memoryId = ParseId(id);
         var detail = await engine.GetAsync(owner, memoryId, includeLinkedOwners: true, ct);
         if (detail is null)
             return Serialize(new { found = false, id = memoryId });
@@ -170,14 +188,17 @@ public static class OllMemMemoryTools
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
         [Description("Memory tier: user, agent, or session.")] string scope,
         [Description("Identifier within the scope.")] string scopeId,
-        [Description("Optional status filter: Active, Superseded or Consolidated.")] string? status = null,
+        [Description("Optional status filter: Active, Deprioritised, Archived, Superseded, Consolidated or Forgotten.")]
+        string? status = null,
         [Description("How many memories to skip. Default 0.")] int offset = 0,
         [Description("Page size (1-500). Default 50.")] int limit = 50,
         [Description("Return snippets instead of full memories. Default false.")] bool compact = false,
+        [Description("Optional trust filter: Accepted, Candidate or Rejected.")] string? trust = null,
+        [Description("Optional project filter (exact).")] string? project = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
-        var page = await engine.ListAsync(ns, ParseStatus(status), offset, limit, ct);
+        var page = await engine.ListAsync(ns, ParseStatus(status), offset, limit, ParseTrust(trust), project, ct);
 
         return Serialize(new
         {
@@ -210,8 +231,12 @@ public static class OllMemMemoryTools
             {
                 @namespace = ToNamespace(s.Namespace),
                 active = s.Active,
+                deprioritised = s.Deprioritised,
+                archived = s.Archived,
                 superseded = s.Superseded,
                 consolidated = s.Consolidated,
+                forgotten = s.Forgotten,
+                candidates = s.Candidates,
                 lastWriteAt = s.LastWriteAt,
             }),
         });
@@ -324,11 +349,14 @@ public static class OllMemMemoryTools
         [Description("Where to promote the facts: 'agent' or 'user'. Default 'agent'.")] string targetScope = "agent",
         [Description("Identifier within the target scope. Default 'default'.")] string targetScopeId = "default",
         [Description("Preview only: report the facts without writing anything. Default false.")] bool dryRun = false,
+        [Description("Optional project for the promoted facts. By default they inherit the project the session's " +
+                     "memories share, if they all share one.")] string? project = null,
         CancellationToken ct = default)
     {
         var source = ResolveNamespace(owner, "session", sessionId);
         var target = ResolveNamespace(owner, targetScope, targetScopeId);
-        var result = await engine.ConsolidateAsync(source, target, dryRun, ct);
+        var result = await Run(() => engine.ConsolidateAsync(
+            source, target, dryRun, project is null ? null : new WriteLabels(project), ct));
 
         return Serialize(new
         {
@@ -398,15 +426,15 @@ public static class OllMemMemoryTools
                 value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
             return parsed;
 
-        throw new ArgumentException($"asOf must be an ISO-8601 instant, e.g. '2026-01-31T00:00:00Z'.", nameof(value));
+        throw new McpException($"asOf must be an ISO-8601 instant, e.g. '2026-01-31T00:00:00Z'.");
     }
 
     private static Namespace ResolveNamespace(string owner, string scope, string scopeId)
     {
         if (string.IsNullOrWhiteSpace(owner))
-            throw new ArgumentException("owner is required.", nameof(owner));
+            throw new McpException("owner is required.");
         if (!Enum.TryParse<MemoryScope>(scope, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
-            throw new ArgumentException("scope must be one of: user, agent, session.", nameof(scope));
+            throw new McpException("scope must be one of: user, agent, session.");
 
         return new Namespace(owner, parsed, string.IsNullOrWhiteSpace(scopeId) ? "default" : scopeId);
     }
@@ -418,8 +446,25 @@ public static class OllMemMemoryTools
         if (Enum.TryParse<MemoryStatus>(value, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
             return parsed;
 
-        throw new ArgumentException("status must be one of: Active, Superseded, Consolidated.", nameof(value));
+        throw new McpException(
+            "status must be one of: Active, Deprioritised, Archived, Superseded, Consolidated, Forgotten.");
     }
+
+    private static MemoryTrust? ParseTrust(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        if (Enum.TryParse<MemoryTrust>(value, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
+            return parsed;
+
+        throw new McpException("trust must be one of: Accepted, Candidate, Rejected.");
+    }
+
+    private static WriteLabels? Labels(string? project, string[]? tags) =>
+        project is null && tags is null ? null : new WriteLabels(project, tags);
+
+    private static Guid ParseId(string id) =>
+        Guid.TryParse(id, out var parsed) ? parsed : throw new McpException("id must be a GUID.");
 
     private static string Snippet(string statement) =>
         statement.Length <= CompactSnippetLength ? statement : statement[..CompactSnippetLength].TrimEnd() + "…";
@@ -440,6 +485,13 @@ public static class OllMemMemoryTools
         lastAccessedAt = n.LastAccessedAt,
         retiredAt = n.RetiredAt,
         supersededBy = n.SupersededBy,
+        project = n.Project,
+        tags = n.Tags.Count == 0 ? null : n.Tags,
+        provenance = n.Provenance.ToString(),
+        trust = n.Trust.ToString(),
+        statusReason = n.StatusReason,
+        reinstateHints = n.ReinstateHints.Count == 0 ? null : n.ReinstateHints,
+        updatedAt = n.UpdatedAt,
     };
 
     private static string Serialize(object value) => JsonSerializer.Serialize(value, Json);

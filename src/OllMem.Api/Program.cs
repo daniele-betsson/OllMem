@@ -41,6 +41,7 @@ builder.Services.AddOllMemMemory(o =>
 {
     o.MasterKeyBase64 = builder.Configuration["OllMem:MasterKeyBase64"];
     builder.Configuration.GetSection("OllMem:Recall").Bind(o.Recall);
+    builder.Configuration.GetSection("OllMem:Trust").Bind(o.Trust);
 });
 
 builder.Services.AddProblemDetails();
@@ -91,7 +92,8 @@ v1.MapPost("/remember", async (RememberRequest req, HttpContext ctx, IMemoryEngi
         edge = GraphEdge.Create(req.Subject!, req.Predicate!, req.Object!);
     }
 
-    var result = await engine.RememberAsync(ns, req.Statement, edge, ct);
+    var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
+    var result = await engine.RememberAsync(ns, req.Statement, edge, labels, ct);
     return Results.Ok(RememberResponse.From(result));
 });
 
@@ -101,7 +103,8 @@ v1.MapPost("/extract", async (ExtractRequest req, HttpContext ctx, IMemoryEngine
     if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
         return Results.BadRequest(new { error });
 
-    var results = await engine.ExtractAndStoreAsync(ns, req.Transcript, ct);
+    var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
+    var results = await engine.ExtractAndStoreAsync(ns, req.Transcript, labels, ct);
     var payload = results.Select(RememberResponse.From).ToList();
     return Results.Ok(new { count = payload.Count, memories = payload });
 });
@@ -117,8 +120,11 @@ v1.MapPost("/recall", async (RecallRequest req, HttpContext ctx, IMemoryEngine e
     if (req.MinSimilarity is < 0 or > 1)
         return Results.BadRequest(new { error = "minSimilarity must be within [0, 1]" });
 
+    var filter = req.Project is null && req.Tags is null && !req.StrictProject
+        ? null
+        : new RecallFilter(req.Project, req.Tags, req.StrictProject);
     var results = await engine.RecallAsync(
-        ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, ct);
+        ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, filter, ct);
     return Results.Ok(results.Select(ScoredMemoryDto.From).ToList());
 });
 
@@ -138,7 +144,7 @@ v1.MapGet("/memories/{id:guid}", async (
 
 // Page through one exact namespace, newest first.
 v1.MapGet("/memories", async (
-    string owner, string scope, string scopeId, string? status, int? offset, int? limit,
+    string owner, string scope, string scopeId, string? status, int? offset, int? limit, string? trust, string? project,
     HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
 {
     var req = new RememberRequest { Owner = owner, Scope = scope, ScopeId = scopeId };
@@ -149,12 +155,101 @@ v1.MapGet("/memories", async (
     if (!string.IsNullOrWhiteSpace(status))
     {
         if (!Enum.TryParse<MemoryStatus>(status, ignoreCase: true, out var s) || !Enum.IsDefined(s))
-            return Results.BadRequest(new { error = "status must be one of: Active, Superseded, Consolidated" });
+            return Results.BadRequest(new
+            {
+                error = "status must be one of: Active, Deprioritised, Archived, Superseded, Consolidated, Forgotten",
+            });
         parsedStatus = s;
     }
 
-    var page = await engine.ListAsync(ns, parsedStatus, offset ?? 0, limit ?? 50, ct);
+    MemoryTrust? parsedTrust = null;
+    if (!string.IsNullOrWhiteSpace(trust))
+    {
+        if (!Enum.TryParse<MemoryTrust>(trust, ignoreCase: true, out var t) || !Enum.IsDefined(t))
+            return Results.BadRequest(new { error = "trust must be one of: Accepted, Candidate, Rejected" });
+        parsedTrust = t;
+    }
+
+    var page = await engine.ListAsync(ns, parsedStatus, offset ?? 0, limit ?? 50, parsedTrust, project, ct);
     return Results.Ok(MemoryPageDto.From(page, ns));
+});
+
+// Lifecycle and labels for one memory. Resolving the owner through the normal
+// path means a signed caller can only act on its own owner's memories. A
+// transition the memory's state doesn't allow is a 409.
+var memory = v1.MapGroup("/memories/{id:guid}");
+
+memory.MapPost("/deprioritise", (Guid id, MemoryActionRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(req, ctx, async owner =>
+    {
+        var r = await engine.DeprioritiseAsync(owner, id, req.Reason ?? "", req.ReinstateHints, !IsSigned(ctx), ct);
+        return r is null ? null : LifecycleResponse.From(r);
+    }));
+
+memory.MapPost("/archive", (Guid id, MemoryActionRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(req, ctx, async owner =>
+    {
+        var r = await engine.ArchiveAsync(owner, id, req.Reason, !IsSigned(ctx), ct);
+        return r is null ? null : LifecycleResponse.From(r);
+    }));
+
+memory.MapPost("/reinstate", (Guid id, MemoryActionRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(req, ctx, async owner =>
+    {
+        var r = await engine.ReinstateAsync(owner, id, !IsSigned(ctx), ct);
+        return r is null ? null : LifecycleResponse.From(r);
+    }));
+
+// Without confirm=true this only previews what would be erased.
+memory.MapPost("/forget", (Guid id, MemoryActionRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(req, ctx, async owner =>
+    {
+        var r = await engine.ForgetAsync(owner, id, req.IncludeHistory, !req.Confirm, req.Reason, !IsSigned(ctx), ct);
+        return r is null ? null : ForgetResponse.From(r);
+    }));
+
+memory.MapPost("/labels", (Guid id, MemoryActionRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(req, ctx, async owner =>
+    {
+        var node = await engine.RetagAsync(owner, id, req.Tags, req.Add, req.Remove, req.Project, !IsSigned(ctx), ct);
+        return node is null ? null : MemoryDto.From(node);
+    }));
+
+// Topic suppressions for an owner. Signed callers see and change only their own.
+v1.MapGet("/suppressions", async (string? owner, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    var list = await engine.ListSuppressionsAsync(ns.Owner, !IsSigned(ctx), ct);
+    return Results.Ok(new { suppressions = list.Select(SuppressionDto.From).ToList() });
+});
+
+v1.MapPost("/suppressions", async (SuppressRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = req.Owner }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+    if (string.IsNullOrWhiteSpace(req.Topic))
+        return Results.BadRequest(new { error = "topic is required" });
+
+    try
+    {
+        return Results.Ok(SuppressionDto.From(await engine.SuppressTopicAsync(ns.Owner, req.Topic, req.Reason, ct)));
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
+v1.MapDelete("/suppressions", async (string? owner, string? topic, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+    if (string.IsNullOrWhiteSpace(topic))
+        return Results.BadRequest(new { error = "topic is required" });
+
+    return await engine.UnsuppressTopicAsync(ns.Owner, topic, ct) ? Results.NoContent() : Results.NotFound();
 });
 
 // Counts by status for every namespace of an owner.
@@ -222,7 +317,8 @@ v1.MapPost("/consolidate", async (
         targetScope,
         string.IsNullOrWhiteSpace(req.TargetScopeId) ? "default" : req.TargetScopeId);
 
-    var result = await engine.ConsolidateAsync(source, target, req.DryRun, ct);
+    var result = await engine.ConsolidateAsync(
+        source, target, req.DryRun, req.Project is null ? null : new WriteLabels(req.Project), ct);
     return Results.Ok(ConsolidateResponse.From(result, target));
 });
 
@@ -297,6 +393,29 @@ v1.MapGet("/audit", async (string? owner, string? scope, string? scopeId, IAudit
 });
 
 app.Run();
+
+// Runs a per-memory call for the resolved owner: unknown or invisible id is a
+// 404, a disallowed transition a 409, bad input a 400.
+static async Task<IResult> MemoryAction<T>(MemoryActionRequest req, HttpContext ctx, Func<string, Task<T?>> action)
+    where T : class
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = req.Owner }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    try
+    {
+        var result = await action(ns.Owner);
+        return result is null ? Results.NotFound() : Results.Ok(result);
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.Conflict(new { error = ex.Message });
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+}
 
 static bool IsSigned(HttpContext ctx) =>
     ctx.Items.TryGetValue(SignatureAuthMiddleware.OwnerItemKey, out var v) && v is string;

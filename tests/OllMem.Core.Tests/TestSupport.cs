@@ -35,7 +35,10 @@ public static class EngineFactory
         IFactReconciler? reconciler = null,
         IMemoryConsolidator? consolidator = null,
         ReconciliationOptions? reconciliation = null,
-        RecallOptions? recall = null)
+        RecallOptions? recall = null,
+        IBlobStore? blobs = null,
+        ISuppressionStore? suppressions = null,
+        TrustOptions? trust = null)
     {
         var clock = new TestClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var audit = new HashChainedAuditLog();
@@ -43,7 +46,7 @@ public static class EngineFactory
             new HashingEmbeddingService(256),
             vectors ?? new InMemoryVectorStore(),
             new InMemoryGraphStore(),
-            new InMemoryBlobStore(),
+            blobs ?? new InMemoryBlobStore(),
             AesGcmPayloadCipher.CreateEphemeral(),
             new SoftDecayScorer(decay),
             new RuleBasedFactExtractor(),
@@ -53,7 +56,9 @@ public static class EngineFactory
             reconciler,
             consolidator,
             reconciliation,
-            recall);
+            recall,
+            suppressions,
+            trust);
 
         return (engine, clock, audit);
     }

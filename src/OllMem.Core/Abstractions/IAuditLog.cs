@@ -10,7 +10,19 @@ public enum AuditAction
     Supersede,
 
     /// <summary>A session memory was promoted into a durable namespace.</summary>
-    Consolidate
+    Consolidate,
+
+    /// <summary>A lifecycle change: deprioritised, archived or reinstated.</summary>
+    Lifecycle,
+
+    /// <summary>A memory's content was erased; only a tombstone remains.</summary>
+    Forget,
+
+    /// <summary>A person confirmed, rejected or restored a memory's trust.</summary>
+    Trust,
+
+    /// <summary>A topic was suppressed or unsuppressed for an owner.</summary>
+    Suppress
 }
 
 /// <summary>

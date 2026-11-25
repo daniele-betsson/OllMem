@@ -39,4 +39,13 @@ public sealed class SqliteBlobStore : IBlobStore
         var result = await cmd.ExecuteScalarAsync(ct);
         return result as byte[];
     }
+
+    public async ValueTask DeleteAsync(string blobRef, CancellationToken ct = default)
+    {
+        await using var conn = _ctx.OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM blobs WHERE blob_ref = $ref";
+        cmd.Parameters.AddWithValue("$ref", blobRef.ToLowerInvariant());
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
 }

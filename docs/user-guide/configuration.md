@@ -290,6 +290,19 @@ environment variables).
 
 ---
 
+## Trust and lifecycle weights
+
+| Setting | Variable (MCP server) | Default | What it means |
+|---------|-----------------------|---------|---------------|
+| `OllMem:Recall:DeprioritisedWeight` | `OLLMEM_RECALL_DEPRIORITISED_WEIGHT` | `0.2` | Ranking multiplier for a deprioritised memory |
+| `OllMem:Recall:CandidateWeight` | `OLLMEM_RECALL_CANDIDATE_WEIGHT` | `0.9` | Ranking multiplier for an unconfirmed candidate |
+| `OllMem:Trust:AcceptDerivedFacts` | `OLLMEM_TRUST_ACCEPT_DERIVED` (`true`) | `false` | Start extracted and consolidated facts as Accepted instead of Candidate. A standing decision that you trust the model; it only affects new writes |
+
+Like the relevance thresholds, the weights only reorder results: they multiply
+`finalScore`, never the similarity that the floor and the weak-match test read.
+
+---
+
 ## Settings only developers touch
 
 A few knobs live in code rather than config files — the embedding

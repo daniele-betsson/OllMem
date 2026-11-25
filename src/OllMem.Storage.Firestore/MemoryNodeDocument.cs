@@ -29,6 +29,13 @@ internal sealed class MemoryNodeDocument
     [FirestoreProperty("status")] public int Status { get; set; }
     [FirestoreProperty("supersededBy")] public string? SupersededBy { get; set; }
     [FirestoreProperty("retiredAt")] public string? RetiredAt { get; set; }
+    [FirestoreProperty("project")] public string? Project { get; set; }
+    [FirestoreProperty("tags")] public List<string>? Tags { get; set; }
+    [FirestoreProperty("provenance")] public int Provenance { get; set; }
+    [FirestoreProperty("trust")] public int Trust { get; set; }
+    [FirestoreProperty("reinstateHints")] public List<string>? ReinstateHints { get; set; }
+    [FirestoreProperty("statusReason")] public string? StatusReason { get; set; }
+    [FirestoreProperty("updatedAt")] public string? UpdatedAt { get; set; }
 
     public static MemoryNodeDocument From(MemoryNode node) => new()
     {
@@ -52,6 +59,13 @@ internal sealed class MemoryNodeDocument
         Status = (int)node.Status,
         SupersededBy = node.SupersededBy?.ToString(),
         RetiredAt = node.RetiredAt is { } retired ? Iso(retired) : null,
+        Project = node.Project,
+        Tags = node.Tags.Count == 0 ? null : node.Tags.ToList(),
+        Provenance = (int)node.Provenance,
+        Trust = (int)node.Trust,
+        ReinstateHints = node.ReinstateHints.Count == 0 ? null : node.ReinstateHints.ToList(),
+        StatusReason = node.StatusReason,
+        UpdatedAt = node.UpdatedAt is { } updated ? Iso(updated) : null,
     };
 
     public MemoryNode ToNode(Guid id) => new()
@@ -68,6 +82,15 @@ internal sealed class MemoryNodeDocument
         Status = (MemoryStatus)Status,
         SupersededBy = SupersededBy is null ? null : Guid.Parse(SupersededBy),
         RetiredAt = string.IsNullOrEmpty(RetiredAt) ? null : ParseIso(RetiredAt),
+        // Documents written before these fields existed read back as no
+        // project or tags, Unknown provenance and Accepted trust (all zero).
+        Project = Project,
+        Tags = Tags ?? [],
+        Provenance = (MemoryProvenance)Provenance,
+        Trust = (MemoryTrust)Trust,
+        ReinstateHints = ReinstateHints ?? [],
+        StatusReason = StatusReason,
+        UpdatedAt = string.IsNullOrEmpty(UpdatedAt) ? null : ParseIso(UpdatedAt),
     };
 
     internal static byte[] EmbeddingToBytes(float[] vector) =>

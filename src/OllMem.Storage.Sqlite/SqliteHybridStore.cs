@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
 using OllMem.Core.Embeddings;
@@ -67,7 +68,7 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         await using var cmd = conn.CreateCommand();
         cmd.CommandText =
             $"SELECT {Columns} FROM memories " +
-            $"WHERE status = 0 AND lower(owner) IN ({string.Join(", ", normalized.Select((_, i) => $"$o{i}"))})";
+            $"WHERE status IN (0, 3) AND lower(owner) IN ({string.Join(", ", normalized.Select((_, i) => $"$o{i}"))})";
         for (var i = 0; i < normalized.Count; i++)
             cmd.Parameters.AddWithValue($"$o{i}", normalized[i]);
 
@@ -93,7 +94,7 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         await using var conn = _ctx.OpenConnection();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText =
-            $"SELECT {Columns} FROM memories WHERE namespace_key = $ns AND status = 0";
+            $"SELECT {Columns} FROM memories WHERE namespace_key = $ns AND status IN (0, 3)";
         cmd.Parameters.AddWithValue("$ns", ns.Key);
 
         var list = new List<MemoryNode>();
@@ -107,7 +108,7 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
     {
         await using var conn = _ctx.OpenConnection();
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT {Columns} FROM memories WHERE status = 0";
+        cmd.CommandText = $"SELECT {Columns} FROM memories WHERE status IN (0, 3)";
 
         var list = new List<MemoryNode>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -162,8 +163,9 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
     public ValueTask AddAsync(Namespace ns, MemoryNode node, CancellationToken ct = default) =>
         UpsertAsync(node, ct);
 
-    // Superseding flips status to 1, which graph queries already exclude, so the
-    // edge "disappears" without losing the row (history is preserved, REQ-4.1).
+    // Retiring or archiving flips status out of the current set, which graph
+    // queries already exclude, so the edge "disappears" without losing the row
+    // (history is preserved, REQ-4.1).
     public ValueTask RemoveAsync(Namespace ns, Guid nodeId, CancellationToken ct = default) =>
         ValueTask.CompletedTask;
 
@@ -174,7 +176,7 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         await using var cmd = conn.CreateCommand();
         cmd.CommandText =
             "SELECT subject, predicate, object FROM memories " +
-            "WHERE namespace_key = $ns AND subject = $subject AND status = 0" +
+            "WHERE namespace_key = $ns AND subject = $subject AND status IN (0, 3)" +
             (predicate is null ? "" : " AND predicate = $predicate");
         cmd.Parameters.AddWithValue("$ns", ns.Key);
         cmd.Parameters.AddWithValue("$subject", subject.Trim().ToLowerInvariant());
@@ -195,7 +197,7 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         await using var cmd = conn.CreateCommand();
         cmd.CommandText =
             "SELECT id FROM memories " +
-            "WHERE namespace_key = $ns AND subject = $subject AND predicate = $predicate AND status = 0 " +
+            "WHERE namespace_key = $ns AND subject = $subject AND predicate = $predicate AND status IN (0, 3) " +
             "LIMIT 1";
         cmd.Parameters.AddWithValue("$ns", ns.Key);
         cmd.Parameters.AddWithValue("$subject", subject.Trim().ToLowerInvariant());
@@ -209,7 +211,8 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
 
     private const string Columns =
         "id, namespace_key, owner, scope, scope_id, statement, subject, predicate, object, " +
-        "embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by, retired_at";
+        "embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by, retired_at, " +
+        "project, tags, provenance, trust, reinstate_hints, status_reason, updated_at";
 
     private static async ValueTask UpsertAsync(SqliteConnection conn, MemoryNode node, CancellationToken ct)
     {
@@ -219,11 +222,11 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
             INSERT INTO memories
                 (id, namespace_key, owner, scope, scope_id, statement, subject, predicate, object,
                  embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by,
-                 retired_at)
+                 retired_at, project, tags, provenance, trust, reinstate_hints, status_reason, updated_at)
             VALUES
                 ($id, $ns, $owner, $scope, $scopeId, $statement, $subject, $predicate, $object,
                  $embedding, $blobRef, $createdAt, $lastAccessedAt, $accessCount, $status, $supersededBy,
-                 $retiredAt)
+                 $retiredAt, $project, $tags, $provenance, $trust, $hints, $statusReason, $updatedAt)
             ON CONFLICT(id) DO UPDATE SET
                 statement = excluded.statement,
                 subject = excluded.subject,
@@ -235,7 +238,13 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
                 access_count = excluded.access_count,
                 status = excluded.status,
                 superseded_by = excluded.superseded_by,
-                retired_at = excluded.retired_at;
+                retired_at = excluded.retired_at,
+                project = excluded.project,
+                tags = excluded.tags,
+                trust = excluded.trust,
+                reinstate_hints = excluded.reinstate_hints,
+                status_reason = excluded.status_reason,
+                updated_at = excluded.updated_at;
             """;
         cmd.Parameters.AddWithValue("$id", node.Id.ToString());
         cmd.Parameters.AddWithValue("$ns", node.Namespace.Key);
@@ -255,6 +264,14 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         cmd.Parameters.AddWithValue("$supersededBy", (object?)node.SupersededBy?.ToString() ?? DBNull.Value);
         cmd.Parameters.AddWithValue(
             "$retiredAt", node.RetiredAt is { } retired ? Iso(retired) : (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$project", (object?)node.Project ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$tags", JsonList(node.Tags));
+        cmd.Parameters.AddWithValue("$provenance", (int)node.Provenance);
+        cmd.Parameters.AddWithValue("$trust", (int)node.Trust);
+        cmd.Parameters.AddWithValue("$hints", JsonList(node.ReinstateHints));
+        cmd.Parameters.AddWithValue("$statusReason", (object?)node.StatusReason ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(
+            "$updatedAt", node.UpdatedAt is { } updated ? Iso(updated) : (object)DBNull.Value);
 
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -276,8 +293,23 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
             Status = (MemoryStatus)r.GetInt32(14),
             SupersededBy = r.IsDBNull(15) ? null : Guid.Parse(r.GetString(15)),
             RetiredAt = r.IsDBNull(16) ? null : ParseIso(r.GetString(16)),
+            Project = r.IsDBNull(17) ? null : r.GetString(17),
+            Tags = ParseList(r.IsDBNull(18) ? null : r.GetString(18)),
+            Provenance = r.IsDBNull(19) ? MemoryProvenance.Unknown : (MemoryProvenance)r.GetInt32(19),
+            Trust = r.IsDBNull(20) ? MemoryTrust.Accepted : (MemoryTrust)r.GetInt32(20),
+            ReinstateHints = ParseList(r.IsDBNull(21) ? null : r.GetString(21)),
+            StatusReason = r.IsDBNull(22) ? null : r.GetString(22),
+            UpdatedAt = r.IsDBNull(23) ? null : ParseIso(r.GetString(23)),
         };
     }
+
+    // Lists are small (a memory's tags or hints), so a JSON array in a TEXT
+    // column is enough; nothing queries inside them in SQL.
+    private static object JsonList(IReadOnlyList<string> values) =>
+        values.Count == 0 ? DBNull.Value : JsonSerializer.Serialize(values);
+
+    private static IReadOnlyList<string> ParseList(string? json) =>
+        string.IsNullOrEmpty(json) ? [] : JsonSerializer.Deserialize<List<string>>(json) ?? [];
 
     private static string Iso(DateTimeOffset value) => value.ToString("O", CultureInfo.InvariantCulture);
 

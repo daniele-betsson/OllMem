@@ -87,7 +87,7 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
             return files
                 .Select(ReadNode)
                 .OfType<MemoryNode>()
-                .Where(n => n.Status == MemoryStatus.Active && n.Embedding.Length == queryEmbedding.Length)
+                .Where(n => n.Status.IsCurrent() && n.Embedding.Length == queryEmbedding.Length)
                 .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
                 .OrderByDescending(x => x.Similarity)
                 .Take(Math.Max(0, topK))
@@ -105,7 +105,7 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
         await _ctx.Gate.WaitAsync(ct);
         try
         {
-            return ReadNamespace(ns).Where(n => n.Status == MemoryStatus.Active).ToList();
+            return ReadNamespace(ns).Where(n => n.Status.IsCurrent()).ToList();
         }
         finally
         {
@@ -124,7 +124,7 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
                 .EnumerateFiles(_ctx.NodesDirectory, "*.json", SearchOption.AllDirectories)
                 .Select(ReadNode)
                 .OfType<MemoryNode>()
-                .Where(n => n.Status == MemoryStatus.Active)
+                .Where(n => n.Status.IsCurrent())
                 .ToList();
         }
         finally
@@ -194,7 +194,7 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
         try
         {
             return ReadNamespace(ns)
-                .Where(n => n.Status == MemoryStatus.Active && n.Edge.Subject == subjectKey)
+                .Where(n => n.Status.IsCurrent() && n.Edge.Subject == subjectKey)
                 .Where(n => predicateKey is null || n.Edge.Predicate == predicateKey)
                 .Select(n => n.Edge)
                 .ToList();
@@ -214,7 +214,7 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
         try
         {
             return ReadNamespace(ns)
-                .Where(n => n.Status == MemoryStatus.Active && n.Edge.RelationKey == relationKey)
+                .Where(n => n.Status.IsCurrent() && n.Edge.RelationKey == relationKey)
                 .OrderByDescending(n => n.CreatedAt)
                 .Select(n => (Guid?)n.Id)
                 .FirstOrDefault();

@@ -26,4 +26,7 @@ public sealed class OllMemOptions
 
     /// <summary>Relevance floor and weak-match thresholds for recall.</summary>
     public RecallOptions Recall { get; set; } = new();
+
+    /// <summary>Write-time trust settings.</summary>
+    public TrustOptions Trust { get; set; } = new();
 }

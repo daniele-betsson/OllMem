@@ -10,10 +10,17 @@ using Microsoft.Extensions.Logging;
 // OllMem MCP server (PRD REQ-1.2). Speaks the Model Context Protocol over stdio so
 // any MCP-capable client (Claude Desktop, IDEs, agent frameworks) can use the
 // agent's portable memory with zero custom integration code.
-var builder = Host.CreateApplicationBuilder(args);
+//
+// `ollmem-mcp trust ...` instead runs the person-only trust commands against the
+// same store, configured by the same environment variables.
+var trustMode = args.Length > 0 && args[0] == "trust";
+var builder = Host.CreateApplicationBuilder(trustMode ? [] : args);
 
-// stdout is the MCP transport channel, so all logs must go to stderr.
+// stdout is the MCP transport channel, so all logs must go to stderr. The trust
+// commands talk to a person, so only warnings reach the terminal there.
 builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
+if (trustMode)
+    builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
 // Opt into persistent storage, registered before AddOllMemMemory so it wins.
 // OLLMEM_GIT_PATH selects git-backed storage (set OLLMEM_GIT_REMOTE to share the
@@ -78,7 +85,27 @@ builder.Services.AddOllMemMemory(o =>
     o.Recall.MinSimilarity = ReadDouble("OLLMEM_RECALL_MIN_SIMILARITY") ?? o.Recall.MinSimilarity;
     o.Recall.WeakSimilarity = ReadDouble("OLLMEM_RECALL_WEAK_SIMILARITY") ?? o.Recall.WeakSimilarity;
     o.Recall.WeakRelativeToTop = ReadDouble("OLLMEM_RECALL_WEAK_RELATIVE") ?? o.Recall.WeakRelativeToTop;
+    o.Recall.DeprioritisedWeight = ReadDouble("OLLMEM_RECALL_DEPRIORITISED_WEIGHT") ?? o.Recall.DeprioritisedWeight;
+    o.Recall.CandidateWeight = ReadDouble("OLLMEM_RECALL_CANDIDATE_WEIGHT") ?? o.Recall.CandidateWeight;
+    o.Trust.AcceptDerivedFacts = string.Equals(
+        Environment.GetEnvironmentVariable("OLLMEM_TRUST_ACCEPT_DERIVED"), "true", StringComparison.OrdinalIgnoreCase);
 });
+
+if (trustMode)
+{
+    using var host = builder.Build();
+    var command = new OllMem.Core.Administration.TrustCommand(
+        host.Services.GetRequiredService<OllMem.Core.Abstractions.IMemoryEngine>(),
+        host.Services.GetRequiredService<OllMem.Core.Abstractions.IVectorStore>(),
+        Console.In,
+        Console.Out,
+        interactive: !Console.IsInputRedirected && !Console.IsOutputRedirected);
+    var exitCode = await command.RunAsync(args[1..]);
+
+    // Let a git-backed store commit what the command changed before exiting.
+    await host.StopAsync();
+    return exitCode;
+}
 
 builder.Services
     .AddMcpServer(o => o.ServerInstructions = OllMem.Mcp.ServerInstructions.Text)
@@ -86,6 +113,7 @@ builder.Services
     .WithToolsFromAssembly();
 
 await builder.Build().RunAsync();
+return 0;
 
 static double? ReadDouble(string name) =>
     double.TryParse(

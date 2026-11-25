@@ -61,7 +61,8 @@ public sealed class GitPersistenceTests : IAsyncLifetime
             new RuleBasedFactExtractor(),
             audit,
             clock: null,
-            ownerLinks: new GitOwnerLinkStore(ctx));
+            ownerLinks: new GitOwnerLinkStore(ctx),
+            suppressions: new GitSuppressionStore(ctx));
         return (engine, audit, hybrid);
     }
 
@@ -232,12 +233,12 @@ public sealed class GitPersistenceTests : IAsyncLifetime
 
         var machineA = NewContext("machine-a", remote);
         var (engineA, auditA, _) = NewEngine(machineA);
-        await engineA.RememberAsync(ns, "Fact one", GraphEdge.Create("user", "note", "one"));
+        var one = await engineA.RememberAsync(ns, "Fact one", GraphEdge.Create("user", "note", "one"));
         Assert.True(await machineA.SyncAsync());
 
         var machineB = NewContext("machine-b", remote);
         var (engineB, auditB, _) = NewEngine(machineB);
-        await engineB.RememberAsync(ns, "Fact two", GraphEdge.Create("user", "note", "two"));
+        var two = await engineB.RememberAsync(ns, "Fact two", GraphEdge.Create("user", "note", "two"));
         Assert.True(await machineB.SyncAsync());
         Assert.True(await machineA.SyncAsync());
 
@@ -248,8 +249,10 @@ public sealed class GitPersistenceTests : IAsyncLifetime
         var entriesA = await auditA.ReadAsync();
         var entriesB = await auditB.ReadAsync();
         Assert.Equal(entriesA.Count, entriesB.Count);
-        Assert.Contains(entriesA, e => e.Detail == "Fact one");
-        Assert.Contains(entriesA, e => e.Detail == "Fact two");
+        // Creation entries identify the memory and its content digest, never its text.
+        Assert.Contains(entriesA, e => e.Action == AuditAction.Create && e.NodeId == one.Node.Id);
+        Assert.Contains(entriesA, e => e.Action == AuditAction.Create && e.NodeId == two.Node.Id);
+        Assert.DoesNotContain(entriesA, e => e.Detail.Contains("Fact one") || e.Detail.Contains("Fact two"));
     }
 
     [Fact]
@@ -341,6 +344,45 @@ public sealed class GitPersistenceTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Forgetting_syncs_as_a_tombstone_and_suppressions_sync_too()
+    {
+        var remote = CreateBareRemote();
+        var ns = new Namespace("owner", MemoryScope.User, "u1");
+
+        var machineA = NewContext("machine-a", remote);
+        var (engineA, _, _) = NewEngine(machineA);
+        var secret = await engineA.RememberAsync(ns, "User's bank is Acme Bank",
+            GraphEdge.Create("user", "banks with", "Acme Bank"), new WriteLabels("home", ["finance"]));
+        Assert.True(await machineA.SyncAsync());
+
+        var machineB = NewContext("machine-b", remote);
+        var (engineB, _, _) = NewEngine(machineB);
+        Assert.Equal(["finance"], (await engineB.GetAsync("owner", secret.Node.Id))!.Node.Tags);
+
+        await engineA.ForgetAsync("owner", secret.Node.Id);
+        await engineA.SuppressTopicAsync("owner", "pisource.org");
+        Assert.True(await machineA.SyncAsync());
+        Assert.True(await machineB.SyncAsync());
+
+        var onB = (await engineB.GetAsync("owner", secret.Node.Id))!.Node;
+        Assert.Equal(MemoryStatus.Forgotten, onB.Status);
+        Assert.Equal("", onB.Statement);
+        Assert.Empty(await engineB.RecallAsync(ns, "which bank"));
+        Assert.Null(await new GitBlobStore(machineB).GetAsync(secret.Node.BlobRef!));
+        Assert.Equal("pisource.org", Assert.Single(await engineB.ListSuppressionsAsync("owner")).Topic);
+
+        // The working tree no longer holds the text anywhere.
+        var files = Directory.EnumerateFiles(machineB.Root, "*.json", SearchOption.AllDirectories)
+            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}"));
+        Assert.DoesNotContain(files, f => File.ReadAllText(f).Contains("Acme"));
+
+        Assert.True(await engineB.UnsuppressTopicAsync("owner", "pisource.org"));
+        Assert.True(await machineB.SyncAsync());
+        Assert.True(await machineA.SyncAsync());
+        Assert.Empty(await engineA.ListSuppressionsAsync("owner"));
+    }
+
     // ---- The merge rule itself ----------------------------------------------
     // Two machines that diverge must land on the same node whichever of them
     // performs the merge, or they never agree again. Some divergences are hard
@@ -354,6 +396,50 @@ public sealed class GitPersistenceTests : IAsyncLifetime
             id, "owner", MemoryScope.User, "u1", "User lives in Lisbon",
             "user", "lives in", "Lisbon", Convert.ToBase64String(new byte[16]), null,
             epoch, epoch, accessCount, status, supersededBy, retiredAt);
+    }
+
+    [Fact]
+    public void A_forget_on_either_side_wins_with_its_content_cleared()
+    {
+        var id = Guid.NewGuid();
+        var epoch = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var edited = Doc(id, MemoryStatus.Active, null, accessCount: 9) with
+        {
+            Tags = ["finance"], UpdatedAt = epoch.AddHours(5), LastAccessedAt = epoch.AddHours(5),
+        };
+        var forgotten = Doc(id, MemoryStatus.Forgotten, epoch.AddHours(1)) with
+        {
+            Statement = "", Object = "forgotten", Embedding = "", UpdatedAt = epoch.AddHours(1),
+        };
+
+        var fromA = MemoryNodeDocument.Merge(edited, forgotten);
+        var fromB = MemoryNodeDocument.Merge(forgotten, edited);
+
+        Assert.Equal(fromA, fromB);
+        Assert.Equal(MemoryStatus.Forgotten, fromA.Status);
+        Assert.Equal("", fromA.Statement);
+        Assert.Null(fromA.Tags);
+    }
+
+    [Fact]
+    public void The_later_metadata_edit_wins_and_a_retirement_still_beats_it()
+    {
+        var id = Guid.NewGuid();
+        var epoch = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var archived = Doc(id, MemoryStatus.Archived, null) with { StatusReason = "stale", UpdatedAt = epoch.AddHours(1) };
+        var retagged = Doc(id, MemoryStatus.Active, null) with { Tags = ["docker"], UpdatedAt = epoch.AddHours(2) };
+
+        var merged = MemoryNodeDocument.Merge(archived, retagged);
+        Assert.Equal(merged, MemoryNodeDocument.Merge(retagged, archived));
+        Assert.Equal(MemoryStatus.Active, merged.Status);
+        Assert.Equal(["docker"], merged.Tags);
+        Assert.Null(merged.StatusReason);
+
+        var superseded = Doc(id, MemoryStatus.Superseded, epoch.AddHours(1), Guid.NewGuid());
+        var later = MemoryNodeDocument.Merge(superseded, retagged);
+        Assert.Equal(later, MemoryNodeDocument.Merge(retagged, superseded));
+        Assert.Equal(MemoryStatus.Superseded, later.Status);
+        Assert.Equal(["docker"], later.Tags);
     }
 
     [Fact]

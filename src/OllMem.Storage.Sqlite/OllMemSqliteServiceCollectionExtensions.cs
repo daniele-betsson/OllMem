@@ -26,6 +26,7 @@ public static class OllMemSqliteServiceCollectionExtensions
         services.TryAddSingleton<IBlobStore, SqliteBlobStore>();
         services.TryAddSingleton<IAuditLog, SqliteAuditLog>();
         services.TryAddSingleton<IOwnerLinkStore, SqliteOwnerLinkStore>();
+        services.TryAddSingleton<ISuppressionStore, SqliteSuppressionStore>();
         return services;
     }
 }

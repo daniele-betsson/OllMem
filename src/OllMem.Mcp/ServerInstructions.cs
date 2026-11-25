@@ -27,6 +27,15 @@ internal static class ServerInstructions
         dates, and pass a subject/predicate/object triple when the fact is a relationship that can change, so
         a later contradicting fact supersedes it. Outcome "Refreshed" means OllMem already knew it.
 
+        Labels: pass project (e.g. the repository name) and tags to remember; recall with project to focus on
+        one project's memories plus general ones with no project.
+
+        When memory is wrong or unwanted: "stop bringing X up" means ollmem_deprioritise (with reinstateHints
+        for what should bring it back); "X is out of date" means ollmem_archive; ollmem_forget erases for good
+        and needs confirm=true, so use it only when the user wants something gone. ollmem_suppress hides a whole
+        topic. Memories with trust "Candidate" were derived by a model and not yet confirmed by a person; you
+        cannot confirm or reject memories yourself, the user does that with `ollmem-mcp trust` in a terminal.
+
         Past and change: pass asOf (ISO-8601) to recall or neighbors to answer as memory stood then; use
         ollmem_history to see every version of a relation. If you wrote to a session scope, run
         ollmem_consolidate (dryRun first) before finishing.

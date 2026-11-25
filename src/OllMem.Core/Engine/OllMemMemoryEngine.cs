@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
@@ -10,13 +11,18 @@ namespace OllMem.Core.Engine;
 /// <summary>
 /// Default <see cref="IMemoryEngine"/> wiring the hybrid datastore, extraction,
 /// encryption, audit log and time-aware reranking into the high-level
-/// remember / recall surface described across the PRD.
+/// remember / recall surface described across the PRD. Lifecycle, labels,
+/// suppression and trust live in <c>OllMemMemoryEngine.Lifecycle.cs</c>.
 /// </summary>
-public sealed class OllMemMemoryEngine : IMemoryEngine
+public sealed partial class OllMemMemoryEngine : IMemoryEngine
 {
     // Pull a few extra candidates before reranking so a fresh-but-slightly-less
     // similar memory can overtake a stale-but-more-similar one (PRD REQ-4.2).
     private const int CandidateMultiplier = 4;
+
+    // When filters or suppressions can discard candidates after the search,
+    // pull far more so a filtered recall still fills topK.
+    private const int FilteredCandidateMultiplier = 25;
 
     // Minimum raw similarity for a memory from outside the caller's own
     // namespace to be considered at all.
@@ -33,8 +39,10 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
     private readonly IOwnerLinkStore _ownerLinks;
     private readonly IFactReconciler _reconciler;
     private readonly IMemoryConsolidator _consolidator;
+    private readonly ISuppressionStore _suppressions;
     private readonly ReconciliationOptions _reconciliation;
     private readonly RecallOptions _recall;
+    private readonly TrustOptions _trust;
     private readonly TimeProvider _clock;
 
     public OllMemMemoryEngine(
@@ -51,7 +59,9 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         IFactReconciler? reconciler = null,
         IMemoryConsolidator? consolidator = null,
         ReconciliationOptions? reconciliation = null,
-        RecallOptions? recall = null)
+        RecallOptions? recall = null,
+        ISuppressionStore? suppressions = null,
+        TrustOptions? trust = null)
     {
         _embeddings = embeddings;
         _vectors = vectors;
@@ -66,6 +76,8 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         _reconciliation = reconciliation ?? new ReconciliationOptions();
         _reconciler = reconciler ?? new ThresholdFactReconciler(_reconciliation);
         _consolidator = consolidator ?? new Consolidation.PassThroughConsolidator();
+        _suppressions = suppressions ?? new Storage.InMemorySuppressionStore();
+        _trust = trust ?? new TrustOptions();
         _recall = recall ?? new RecallOptions();
         _recall.Validate();
     }
@@ -76,6 +88,7 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         Namespace ns,
         string statement,
         GraphEdge? edge = null,
+        WriteLabels? labels = null,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(statement))
@@ -86,25 +99,57 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         // Without a caller-supplied triple there is no relation to reason
         // about, so the edge is synthetic and conflict detection has to be
         // semantic (see StoreFactAsync).
-        var resolvedEdge = edge ?? GraphEdge.Create("user", "note", trimmed);
-        return await StoreFactAsync(ns, trimmed, resolvedEdge, edge is not null, ct);
+        var resolvedEdge = edge ?? SyntheticEdge(trimmed);
+        return await StoreFactAsync(
+            ns, trimmed, resolvedEdge, edge is not null,
+            new FactOrigin(MemoryProvenance.Remembered, MemoryTrust.Accepted, Normalize(labels)), ct);
     }
 
     public async ValueTask<IReadOnlyList<RememberResult>> ExtractAndStoreAsync(
         Namespace ns,
         string transcript,
+        WriteLabels? labels = null,
         CancellationToken ct = default)
     {
+        var origin = new FactOrigin(
+            MemoryProvenance.Extracted, DefaultTrust(MemoryProvenance.Extracted), Normalize(labels));
+
         var facts = await _extractor.ExtractAsync(transcript, ct);
         var results = new List<RememberResult>(facts.Count);
         foreach (var fact in facts)
         {
             ct.ThrowIfCancellationRequested();
-            results.Add(await StoreFactAsync(ns, fact.Statement, fact.Edge, true, ct));
+            results.Add(await StoreFactAsync(ns, fact.Statement, fact.Edge, true, origin, ct));
         }
 
         return results;
     }
+
+    /// <summary>Where a fact being stored came from, and the labels it carries.</summary>
+    private sealed record FactOrigin(MemoryProvenance Provenance, MemoryTrust Trust, NormalizedLabels Labels);
+
+    private sealed record NormalizedLabels(string? Project, IReadOnlyList<string> Tags)
+    {
+        public static readonly NormalizedLabels None = new(null, []);
+    }
+
+    private static NormalizedLabels Normalize(WriteLabels? labels) =>
+        labels is null
+            ? NormalizedLabels.None
+            : new NormalizedLabels(MemoryLabels.NormalizeProject(labels.Project), MemoryLabels.NormalizeTags(labels.Tags));
+
+    /// <summary>The trust a new memory starts with, given how it got in.</summary>
+    private MemoryTrust DefaultTrust(MemoryProvenance provenance) =>
+        provenance is MemoryProvenance.Extracted or MemoryProvenance.Consolidated && !_trust.AcceptDerivedFacts
+            ? MemoryTrust.Candidate
+            : MemoryTrust.Accepted;
+
+    private static GraphEdge SyntheticEdge(string statement) => GraphEdge.Create("user", "note", statement);
+
+    // A note edge is what RememberAsync synthesises for a memory with no triple;
+    // it isn't a relation anything can conflict with.
+    private static bool IsSyntheticEdge(MemoryNode node) =>
+        node.Edge.Subject == "user" && node.Edge.Predicate == "note";
 
     /// <param name="explicitRelation">
     /// Whether <paramref name="edge"/> is a relation the caller actually
@@ -118,6 +163,7 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         string statement,
         GraphEdge edge,
         bool explicitRelation,
+        FactOrigin origin,
         CancellationToken ct)
     {
         // Needed both to persist the node and to find semantically close
@@ -134,12 +180,12 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             if (existingId is { } prevId)
             {
                 var prev = await _vectors.GetAsync(prevId, ct);
-                if (prev is { Status: MemoryStatus.Active })
+                if (prev is not null && prev.Status.IsCurrent())
                 {
                     if (string.Equals(prev.Edge.Object, edge.Object, StringComparison.OrdinalIgnoreCase))
                     {
                         // Identical assertion: refresh recency instead of duplicating.
-                        return await RefreshAsync(ns, prev, "duplicate fact refreshed", ct);
+                        return await RefreshAsync(ns, prev, origin.Labels, "duplicate fact refreshed", ct);
                     }
 
                     superseded = prev;
@@ -160,13 +206,13 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
                     ? candidates.Select(c => c.Node).FirstOrDefault(n => n.Id == targetId)
                     : null;
 
-                if (target is { Status: MemoryStatus.Active })
+                if (target is not null && target.Status.IsCurrent())
                 {
                     switch (verdict.Kind)
                     {
                         case ReconcileKind.Duplicate:
                             return await RefreshAsync(
-                                ns, target, $"semantic duplicate refreshed ({verdict.Reason})", ct);
+                                ns, target, origin.Labels, $"semantic duplicate refreshed ({verdict.Reason})", ct);
 
                         case ReconcileKind.Supersedes:
                             superseded = target;
@@ -201,11 +247,21 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             BlobRef = blobRef,
             CreatedAt = _clock.GetUtcNow(),
             LastAccessedAt = _clock.GetUtcNow(),
+            Project = origin.Labels.Project,
+            Tags = origin.Labels.Tags,
+            Provenance = origin.Provenance,
+            Trust = origin.Trust,
         };
 
         await _vectors.UpsertAsync(node, ct);
         await _graph.AddAsync(ns, node, ct);
-        await _audit.AppendAsync(AuditAction.Create, ns, node.Id, node.Statement, ct);
+
+        // The audit log is append-only and hash-chained, so it must never hold
+        // memory text: a forgotten memory's words would outlive it there. A
+        // digest still lets an auditor match an entry to known content.
+        await _audit.AppendAsync(
+            AuditAction.Create, ns, node.Id,
+            $"created ({origin.Provenance}, {origin.Trust}) {ContentDigest(statement)}", ct);
 
         if (superseded is null)
             return new RememberResult(node, null, RememberOutcome.Created);
@@ -219,10 +275,25 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         return new RememberResult(node, superseded.Id, RememberOutcome.Superseded);
     }
 
+    private static string ContentDigest(string statement) =>
+        "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(statement)))[..16].ToLowerInvariant();
+
     private async ValueTask<RememberResult> RefreshAsync(
-        Namespace ns, MemoryNode existing, string detail, CancellationToken ct)
+        Namespace ns, MemoryNode existing, NormalizedLabels labels, string detail, CancellationToken ct)
     {
         Touch(existing);
+
+        // A restatement can add labels the original lacked; it never removes
+        // any, and never changes a project that is already set.
+        var mergedTags = existing.Tags.Concat(labels.Tags).Distinct().Take(MemoryLabels.MaxTags).ToList();
+        var project = existing.Project ?? labels.Project;
+        if (mergedTags.Count != existing.Tags.Count || project != existing.Project)
+        {
+            existing.Tags = mergedTags;
+            existing.Project = project;
+            existing.UpdatedAt = _clock.GetUtcNow();
+        }
+
         await _vectors.UpsertAsync(existing, ct);
         await _audit.AppendAsync(AuditAction.Access, ns, existing.Id, detail, ct);
         return new RememberResult(existing, null, RememberOutcome.Refreshed);
@@ -236,6 +307,7 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         int topK = 5,
         DateTimeOffset? asOf = null,
         double? minSimilarity = null,
+        RecallFilter? filter = null,
         CancellationToken ct = default)
     {
         if (topK <= 0)
@@ -244,9 +316,9 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             throw new ArgumentOutOfRangeException(nameof(minSimilarity), "minSimilarity must be within [0, 1].");
 
         var floor = minSimilarity ?? _recall.MinSimilarity;
+        var labelFilter = LabelFilter.From(filter);
 
         var queryEmbedding = await _embeddings.EmbedAsync(query, ct);
-        var candidateCount = topK * CandidateMultiplier;
 
         // Broaden beyond the exact namespace: a fact stored under a sibling
         // scopeId, a different scope tier, or an owner explicitly linked as
@@ -256,6 +328,10 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         // per owner (PRD REQ-1.3), so crossing that boundary requires an
         // explicit link the caller created.
         var linkedOwners = await _ownerLinks.GetLinkedOwnersAsync(ns.Owner, ct);
+        var suppressions = await _suppressions.ListAsync(linkedOwners, ct);
+
+        var candidateCount = topK *
+            (labelFilter.IsEmpty && suppressions.Count == 0 ? CandidateMultiplier : FilteredCandidateMultiplier);
 
         IReadOnlyList<(MemoryNode Node, double Similarity)> exact;
         IReadOnlyList<(MemoryNode Node, double Similarity)> broadened;
@@ -290,6 +366,12 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             if (!seen.Add(node.Id))
                 continue;
 
+            // A person's rejection and an erasure are absolute, at any viewpoint.
+            if (node.Trust == MemoryTrust.Rejected || node.Status == MemoryStatus.Forgotten)
+                continue;
+            if (!labelFilter.Matches(node) || IsSuppressed(node, suppressions))
+                continue;
+
             var affinity = NamespaceAffinityScorer.Score(ns, node.Namespace, linkedOwners);
 
             // Outside the caller's own namespace, a weak similarity is noise
@@ -303,12 +385,23 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             if (similarity < floor)
                 continue;
 
+            var reinstate = node.Status == MemoryStatus.Deprioritised && MentionsHint(query, node);
+            var lifecycleWeight = node.Status == MemoryStatus.Deprioritised && !reinstate
+                ? _recall.DeprioritisedWeight
+                : 1.0;
+            var trustWeight = node.Trust == MemoryTrust.Candidate ? _recall.CandidateWeight : 1.0;
+
             var weight = _decay.Weight(node, now);
-            scored.Add(new ScoredMemory(node, similarity, weight, affinity, similarity * weight * affinity));
+            scored.Add(new ScoredMemory(
+                node, similarity, weight, affinity,
+                similarity * weight * affinity * lifecycleWeight * trustWeight,
+                LifecycleWeight: lifecycleWeight,
+                TrustWeight: trustWeight,
+                ReinstateSuggested: reinstate));
         }
 
         // Time-aware, namespace-aware reranking: similarity × recency/usage
-        // weight × namespace affinity (PRD REQ-4.2).
+        // weight × namespace affinity × lifecycle × trust (PRD REQ-4.2).
         var ranked = scored
             .OrderByDescending(s => s.FinalScore)
             .ThenByDescending(s => s.Node.LastAccessedAt)
@@ -363,6 +456,46 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             .ToList();
     }
 
+    private static bool MentionsHint(string query, MemoryNode node) =>
+        node.ReinstateHints.Any(h => query.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsSuppressed(MemoryNode node, IReadOnlyList<TopicSuppression> suppressions) =>
+        suppressions.Count > 0 && suppressions.Any(s =>
+            s.Matches(node.Statement) || s.Matches(node.Edge.Subject) || s.Matches(node.Edge.Object));
+
+    private static bool IsSuppressed(GraphEdge edge, IReadOnlyList<TopicSuppression> suppressions) =>
+        suppressions.Count > 0 && suppressions.Any(s =>
+            s.Matches(edge.Subject) || s.Matches(edge.Predicate) || s.Matches(edge.Object));
+
+    /// <summary>A recall filter with its labels normalised once.</summary>
+    private sealed record LabelFilter(string? Project, IReadOnlyList<string> Tags, bool StrictProject)
+    {
+        public bool IsEmpty => Project is null && Tags.Count == 0 && !StrictProject;
+
+        public static LabelFilter From(RecallFilter? filter) =>
+            filter is null
+                ? new LabelFilter(null, [], false)
+                : new LabelFilter(
+                    MemoryLabels.NormalizeProject(filter.Project),
+                    MemoryLabels.NormalizeTags(filter.Tags),
+                    filter.StrictProject);
+
+        public bool Matches(MemoryNode node)
+        {
+            if (Project is not null)
+            {
+                if (node.Project is null ? StrictProject : node.Project != Project)
+                    return false;
+            }
+            else if (StrictProject && node.Project is null)
+            {
+                return false;
+            }
+
+            return Tags.Count == 0 || node.Tags.Any(Tags.Contains);
+        }
+    }
+
     // ---- Inspection ---------------------------------------------------------
 
     public async ValueTask<MemoryDetail?> GetAsync(
@@ -371,11 +504,8 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         bool includeLinkedOwners = true,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(owner))
-            throw new ArgumentException("owner is required.", nameof(owner));
-
-        var node = await _vectors.GetAsync(id, ct);
-        if (node is null || !(await VisibleOwnersAsync(owner, includeLinkedOwners, ct)).Contains(node.Namespace.Owner))
+        var node = await FindVisibleAsync(owner, id, includeLinkedOwners, ct);
+        if (node is null)
             return null;
 
         var successor = node.SupersededBy is { } successorId ? await _vectors.GetAsync(successorId, ct) : null;
@@ -392,13 +522,18 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         MemoryStatus? status = null,
         int offset = 0,
         int limit = 50,
+        MemoryTrust? trust = null,
+        string? project = null,
         CancellationToken ct = default)
     {
         offset = Math.Max(0, offset);
         limit = Math.Clamp(limit, 1, 500);
+        var projectKey = MemoryLabels.NormalizeProject(project);
 
         var matching = (await _vectors.ListHistoryAsync(ns, ct))
             .Where(n => status is null || n.Status == status)
+            .Where(n => trust is null || n.Trust == trust)
+            .Where(n => projectKey is null || n.Project == projectKey)
             .OrderByDescending(n => n.CreatedAt)
             .ThenBy(n => n.Id)
             .ToList();
@@ -411,27 +546,44 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         bool includeLinkedOwners = true,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(owner))
-            throw new ArgumentException("owner is required.", nameof(owner));
-
         var owners = await VisibleOwnersAsync(owner, includeLinkedOwners, ct);
         return (await _vectors.ListOwnersHistoryAsync(owners, ct))
             .GroupBy(n => n.Namespace.Key)
             .Select(g => new NamespaceStats(
                 g.First().Namespace,
-                g.Count(n => n.Status == MemoryStatus.Active),
-                g.Count(n => n.Status == MemoryStatus.Superseded),
-                g.Count(n => n.Status == MemoryStatus.Consolidated),
-                g.Max(n => (DateTimeOffset?)n.CreatedAt)))
+                Active: g.Count(n => n.Status == MemoryStatus.Active),
+                Deprioritised: g.Count(n => n.Status == MemoryStatus.Deprioritised),
+                Archived: g.Count(n => n.Status == MemoryStatus.Archived),
+                Superseded: g.Count(n => n.Status == MemoryStatus.Superseded),
+                Consolidated: g.Count(n => n.Status == MemoryStatus.Consolidated),
+                Forgotten: g.Count(n => n.Status == MemoryStatus.Forgotten),
+                Candidates: g.Count(n => n.Trust == MemoryTrust.Candidate && n.Status.IsCurrent()),
+                LastWriteAt: g.Max(n => (DateTimeOffset?)n.CreatedAt)))
             .OrderBy(s => s.Namespace.Key, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
     private async ValueTask<IReadOnlySet<string>> VisibleOwnersAsync(
-        string owner, bool includeLinkedOwners, CancellationToken ct) =>
-        includeLinkedOwners
+        string owner, bool includeLinkedOwners, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(owner))
+            throw new ArgumentException("owner is required.", nameof(owner));
+
+        return includeLinkedOwners
             ? new HashSet<string>(await _ownerLinks.GetLinkedOwnersAsync(owner, ct), StringComparer.OrdinalIgnoreCase)
             : new HashSet<string>([owner], StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A memory by id, or null when unknown or owned by someone the caller can't see.</summary>
+    private async ValueTask<MemoryNode?> FindVisibleAsync(
+        string owner, Guid id, bool includeLinkedOwners, CancellationToken ct)
+    {
+        var visible = await VisibleOwnersAsync(owner, includeLinkedOwners, ct);
+        var node = await _vectors.GetAsync(id, ct);
+        return node is not null && visible.Contains(node.Namespace.Owner) ? node : null;
+    }
+
+    // ---- Graph and history --------------------------------------------------
 
     public async ValueTask<IReadOnlyList<GraphEdge>> NeighborsAsync(
         Namespace ns,
@@ -440,12 +592,20 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         DateTimeOffset? asOf = null,
         CancellationToken ct = default)
     {
+        var suppressions = await _suppressions.ListAsync(await _ownerLinks.GetLinkedOwnersAsync(ns.Owner, ct), ct);
+
         if (asOf is not { } at)
-            return await _graph.NeighborsAsync(ns, subject, predicate, ct);
+        {
+            return (await _graph.NeighborsAsync(ns, subject, predicate, ct))
+                .Where(e => !IsSuppressed(e, suppressions))
+                .ToList();
+        }
 
         var edges = new List<GraphEdge>();
         foreach (var node in await MatchingHistoryAsync(ns, subject, predicate, ct))
         {
+            if (node.Trust == MemoryTrust.Rejected || IsSuppressed(node.Edge, suppressions))
+                continue;
             if (await WasValidAtAsync(node, at, ct))
                 edges.Add(node.Edge);
         }
@@ -472,6 +632,7 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         Namespace source,
         Namespace target,
         bool dryRun = false,
+        WriteLabels? labels = null,
         CancellationToken ct = default)
     {
         if (source.Scope != MemoryScope.Session)
@@ -490,15 +651,36 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         if (dryRun || facts.Count == 0)
             return new ConsolidateResult(facts, [], [], dryRun);
 
+        // Without explicit labels, the facts inherit the project every session
+        // memory shares; a session spanning projects gives no single answer.
+        var normalized = labels is not null
+            ? Normalize(labels)
+            : new NormalizedLabels(
+                sessionMemories.Select(n => n.Project).Distinct().ToList() is [var only] ? only : null, []);
+
+        // A fact that repeats an accepted session memory word for word carries
+        // that memory's standing; anything the consolidator rephrased or merged
+        // is the model's conclusion and starts as a candidate.
+        var accepted = sessionMemories
+            .Where(n => n.Trust == MemoryTrust.Accepted)
+            .Select(n => n.Statement.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         var promoted = new List<RememberResult>(facts.Count);
         foreach (var fact in facts)
         {
             ct.ThrowIfCancellationRequested();
 
+            var trust = accepted.Contains(fact.Statement.Trim())
+                ? MemoryTrust.Accepted
+                : DefaultTrust(MemoryProvenance.Consolidated);
+
             // Facts carry a real relation, and the target namespace's own
             // conflict resolution applies — so consolidating twice promotes
             // nothing new.
-            promoted.Add(await StoreFactAsync(target, fact.Statement, fact.Edge, true, ct));
+            promoted.Add(await StoreFactAsync(
+                target, fact.Statement, fact.Edge, true,
+                new FactOrigin(MemoryProvenance.Consolidated, trust, normalized), ct));
         }
 
         // A session memory only has a single successor to point at when the
@@ -563,6 +745,7 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         var predicateKey = string.IsNullOrWhiteSpace(predicate) ? null : predicate.Trim().ToLowerInvariant();
 
         return (await _vectors.ListHistoryAsync(ns, ct))
+            .Where(n => n.Status != MemoryStatus.Forgotten)
             .Where(n => n.Edge.Subject == subjectKey)
             .Where(n => predicateKey is null || n.Edge.Predicate == predicateKey)
             .ToList();
@@ -581,8 +764,9 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             ct.ThrowIfCancellationRequested();
 
             // Vectors from a different embedding model live in an incompatible
-            // space; skip them rather than return nonsense similarities.
-            if (node.Embedding.Length != queryEmbedding.Length)
+            // space; skip them rather than return nonsense similarities. A
+            // forgotten tombstone has no vector at all.
+            if (node.Status == MemoryStatus.Forgotten || node.Embedding.Length != queryEmbedding.Length)
                 continue;
             if (!await WasValidAtAsync(node, asOf, ct))
                 continue;
@@ -610,13 +794,14 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
     /// <see cref="MemoryNode.RetiredAt"/> existed have to be placed from their
     /// successor instead; one with no successor at all is treated as never
     /// current rather than current forever, so a historical read cannot
-    /// resurrect it.
+    /// resurrect it. Deprioritised and archived memories are not retired:
+    /// those are present-day ranking decisions, not changes to what was true.
     /// </summary>
     private async ValueTask<DateTimeOffset?> ResolveRetiredAtAsync(MemoryNode node, CancellationToken ct)
     {
         if (node.RetiredAt is { } retiredAt)
             return retiredAt;
-        if (node.Status == MemoryStatus.Active)
+        if (!node.Status.IsRetired())
             return null;
 
         if (node.SupersededBy is { } successorId)

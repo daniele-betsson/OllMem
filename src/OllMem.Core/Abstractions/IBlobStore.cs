@@ -15,4 +15,11 @@ public interface IBlobStore
     ValueTask<string> PutAsync(ReadOnlyMemory<byte> encrypted, CancellationToken ct = default);
 
     ValueTask<byte[]?> GetAsync(string blobRef, CancellationToken ct = default);
+
+    /// <summary>
+    /// Remove a payload when the memory that owns it is forgotten. Every write
+    /// is encrypted with a fresh nonce, so a payload belongs to exactly one
+    /// memory. Unknown refs are ignored.
+    /// </summary>
+    ValueTask DeleteAsync(string blobRef, CancellationToken ct = default);
 }

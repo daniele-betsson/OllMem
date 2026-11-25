@@ -38,6 +38,7 @@ public static class OllMemServiceCollectionExtensions
         services.TryAddSingleton<IGraphStore, InMemoryGraphStore>();
         services.TryAddSingleton<IBlobStore, InMemoryBlobStore>();
         services.TryAddSingleton<IOwnerLinkStore, InMemoryOwnerLinkStore>();
+        services.TryAddSingleton<ISuppressionStore, InMemorySuppressionStore>();
 
         // Security: Ed25519 signing, AES-GCM payload encryption, audit log.
         services.TryAddSingleton<ISignatureScheme, Ed25519SignatureScheme>();
@@ -47,6 +48,7 @@ public static class OllMemServiceCollectionExtensions
         // Retrieval lifecycle.
         services.TryAddSingleton<IDecayScorer>(_ => new SoftDecayScorer(options.Decay));
         services.TryAddSingleton(options.Recall);
+        services.TryAddSingleton(options.Trust);
 
         // Auto-extraction (rule-based default).
         services.TryAddSingleton<IFactExtractor, RuleBasedFactExtractor>();

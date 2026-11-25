@@ -35,6 +35,7 @@ public sealed class GitStoreContext : IAsyncDisposable
     internal string BlobsDirectory { get; }
     internal string AuditDirectory { get; }
     internal string LinksDirectory { get; }
+    internal string SuppressionsDirectory { get; }
 
     /// <summary>
     /// Stable id of this clone, used to name its private audit chain file.
@@ -54,6 +55,7 @@ public sealed class GitStoreContext : IAsyncDisposable
         BlobsDirectory = Path.Combine(Root, "blobs");
         AuditDirectory = Path.Combine(Root, "audit");
         LinksDirectory = Path.Combine(Root, "links");
+        SuppressionsDirectory = Path.Combine(Root, "suppressions");
         _git = new GitCli(Root);
         _identityArgs =
         [
@@ -288,7 +290,8 @@ public sealed class GitStoreContext : IAsyncDisposable
             return string.Join('\n', union) + "\n";
         }
 
-        // Blobs and owner links are content-addressed / canonically-named: the
+        // Blobs, owner links and suppressions are content-addressed /
+        // canonically-named (a suppression's only mutable field is its reason): the
         // same filename can only ever hold the same content, so either side
         // is correct.
         return theirs;

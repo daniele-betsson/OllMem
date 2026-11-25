@@ -41,7 +41,8 @@ public sealed class SqlitePersistenceTests : IDisposable
             new RuleBasedFactExtractor(),
             audit,
             clock,
-            new SqliteOwnerLinkStore(_ctx));
+            new SqliteOwnerLinkStore(_ctx),
+            suppressions: new SqliteSuppressionStore(_ctx));
         return (engine, audit);
     }
 
@@ -212,6 +213,47 @@ public sealed class SqlitePersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task Labels_lifecycle_trust_and_suppressions_survive_a_restart()
+    {
+        var ns = new Namespace("owner", MemoryScope.User, "u1");
+        var (engine1, _) = NewEngine(TimeProvider.System);
+        var docker = await engine1.RememberAsync(ns, "Docker builds use binfmt", GraphEdge.Create("docker builds", "use", "binfmt"),
+            new WriteLabels("ollmem", ["docker", "ci"]));
+        var lisbon = Assert.Single(await engine1.ExtractAndStoreAsync(ns, "User: I live in Lisbon."));
+        var secret = await engine1.RememberAsync(ns, "User's bank is Acme Bank", GraphEdge.Create("user", "banks with", "Acme Bank"));
+        await engine1.DeprioritiseAsync("owner", docker.Node.Id, "arm64 only", ["arm64"]);
+        await engine1.ForgetAsync("owner", secret.Node.Id);
+        await engine1.SuppressTopicAsync("owner", "pisource.org", "gone");
+
+        // Second "process" over the same file.
+        var (engine2, _) = NewEngine(TimeProvider.System);
+        var d = (await engine2.GetAsync("owner", docker.Node.Id))!.Node;
+        Assert.Equal(MemoryStatus.Deprioritised, d.Status);
+        Assert.Equal("ollmem", d.Project);
+        Assert.Equal(["docker", "ci"], d.Tags);
+        Assert.Equal(["arm64"], d.ReinstateHints);
+        Assert.Equal("arm64 only", d.StatusReason);
+        Assert.NotNull(d.UpdatedAt);
+        Assert.Equal(MemoryProvenance.Remembered, d.Provenance);
+
+        var l = (await engine2.GetAsync("owner", lisbon.Node.Id))!.Node;
+        Assert.Equal((MemoryProvenance.Extracted, MemoryTrust.Candidate), (l.Provenance, l.Trust));
+
+        var f = (await engine2.GetAsync("owner", secret.Node.Id))!.Node;
+        Assert.Equal(MemoryStatus.Forgotten, f.Status);
+        Assert.Equal("", f.Statement);
+        Assert.Null(await new SqliteBlobStore(_ctx!).GetAsync(secret.Node.BlobRef!));
+
+        // Deprioritised memories are still searched from disk, at their lower weight.
+        var hit = Assert.Single(await engine2.RecallAsync(ns, "docker builds"), r => r.Node.Id == docker.Node.Id);
+        Assert.Equal(0.2, hit.LifecycleWeight, 6);
+
+        Assert.Equal("gone", Assert.Single(await engine2.ListSuppressionsAsync("owner")).Reason);
+        Assert.True(await engine2.UnsuppressTopicAsync("owner", "PISOURCE.ORG"));
+        Assert.Empty(await engine2.ListSuppressionsAsync("owner"));
+    }
+
+    [Fact]
     public async Task A_database_from_before_retirement_tracking_is_migrated_in_place()
     {
         var legacyPath = Path.Combine(Path.GetTempPath(), $"ollmem-legacy-{Guid.NewGuid():N}.db");
@@ -237,6 +279,13 @@ public sealed class SqlitePersistenceTests : IDisposable
 
             var reloaded = await store.GetAsync(id);
             Assert.Equal(node.RetiredAt, reloaded!.RetiredAt);
+
+            // Phase 1 columns read back as their honest defaults.
+            Assert.Null(reloaded.Project);
+            Assert.Empty(reloaded.Tags);
+            Assert.Equal(MemoryProvenance.Unknown, reloaded.Provenance);
+            Assert.Equal(MemoryTrust.Accepted, reloaded.Trust);
+            Assert.Null(reloaded.UpdatedAt);
         }
         finally
         {

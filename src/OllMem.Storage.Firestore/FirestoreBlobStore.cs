@@ -32,4 +32,7 @@ public sealed class FirestoreBlobStore : IBlobStore
         var snapshot = await _ctx.Blobs.Document(blobRef.ToLowerInvariant()).GetSnapshotAsync(ct);
         return snapshot.Exists ? snapshot.GetValue<Blob>("data").ByteString.ToByteArray() : null;
     }
+
+    public async ValueTask DeleteAsync(string blobRef, CancellationToken ct = default) =>
+        await _ctx.Blobs.Document(blobRef.ToLowerInvariant()).DeleteAsync(cancellationToken: ct);
 }
