@@ -266,6 +266,30 @@ restatements are merged.
 
 ---
 
+## Relevance thresholds
+
+Recall always ranks the memories closest in meaning to your question, but
+"closest" can still be unrelated. Three settings decide what gets dropped or
+flagged. All of them look at raw `similarity`, never at `finalScore`, so
+freshness and namespace affinity only change the order; they never push a
+relevant memory out.
+
+| Setting | Variable (MCP server) | Default | What it means |
+|---------|-----------------------|---------|---------------|
+| `OllMem:Recall:MinSimilarity` | `OLLMEM_RECALL_MIN_SIMILARITY` | `0` (off) | Results below this similarity are not returned. A request's own `minSimilarity` overrides it |
+| `OllMem:Recall:WeakSimilarity` | `OLLMEM_RECALL_WEAK_SIMILARITY` | `0` (off) | Results below this similarity are flagged `weakMatch` |
+| `OllMem:Recall:WeakRelativeToTop` | `OLLMEM_RECALL_WEAK_RELATIVE` | `0.75` | Results below this fraction of the best result's similarity are flagged `weakMatch`. `0` turns it off |
+
+The absolute thresholds are off by default because similarity scales depend on
+the embedding model. With `nomic-embed-text` a clear match can score below 0.4
+while unrelated memories sit around 0.2–0.27, and the offline embedder spreads
+differently again. Look at the `similarity` values your own recalls return
+before you set a floor. The relative test works whatever the scale. The API
+reads the `OllMem:Recall` section (`OllMem__Recall__MinSimilarity` and so on as
+environment variables).
+
+---
+
 ## Settings only developers touch
 
 A few knobs live in code rather than config files — the embedding

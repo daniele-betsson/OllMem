@@ -3,6 +3,7 @@ using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
 using OllMem.Core.Embeddings;
 using OllMem.Core.Reconciliation;
+using OllMem.Core.Retrieval;
 
 namespace OllMem.Core.Engine;
 
@@ -33,6 +34,7 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
     private readonly IFactReconciler _reconciler;
     private readonly IMemoryConsolidator _consolidator;
     private readonly ReconciliationOptions _reconciliation;
+    private readonly RecallOptions _recall;
     private readonly TimeProvider _clock;
 
     public OllMemMemoryEngine(
@@ -48,7 +50,8 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         IOwnerLinkStore? ownerLinks = null,
         IFactReconciler? reconciler = null,
         IMemoryConsolidator? consolidator = null,
-        ReconciliationOptions? reconciliation = null)
+        ReconciliationOptions? reconciliation = null,
+        RecallOptions? recall = null)
     {
         _embeddings = embeddings;
         _vectors = vectors;
@@ -63,6 +66,8 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         _reconciliation = reconciliation ?? new ReconciliationOptions();
         _reconciler = reconciler ?? new ThresholdFactReconciler(_reconciliation);
         _consolidator = consolidator ?? new Consolidation.PassThroughConsolidator();
+        _recall = recall ?? new RecallOptions();
+        _recall.Validate();
     }
 
     // ---- Write path ---------------------------------------------------------
@@ -230,10 +235,15 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
         string query,
         int topK = 5,
         DateTimeOffset? asOf = null,
+        double? minSimilarity = null,
         CancellationToken ct = default)
     {
         if (topK <= 0)
             return [];
+        if (minSimilarity is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(minSimilarity), "minSimilarity must be within [0, 1].");
+
+        var floor = minSimilarity ?? _recall.MinSimilarity;
 
         var queryEmbedding = await _embeddings.EmbedAsync(query, ct);
         var candidateCount = topK * CandidateMultiplier;
@@ -288,6 +298,11 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             if (affinity < NamespaceAffinityScorer.Exact && similarity < MinBroadenedSimilarity)
                 continue;
 
+            // The relevance floor reads raw similarity, so decay and affinity
+            // can reorder results but never push a relevant memory out.
+            if (similarity < floor)
+                continue;
+
             var weight = _decay.Weight(node, now);
             scored.Add(new ScoredMemory(node, similarity, weight, affinity, similarity * weight * affinity));
         }
@@ -299,6 +314,8 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
             .ThenByDescending(s => s.Node.LastAccessedAt)
             .Take(topK)
             .ToList();
+
+        ranked = FlagWeakMatches(ranked);
 
         foreach (var item in ranked)
         {
@@ -312,6 +329,15 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
                 continue;
             }
 
+            if (item.WeakMatch)
+            {
+                // Filler that came back only to fill topK is not a use of the
+                // memory; counting it would let noise earn recency.
+                await _audit.AppendAsync(
+                    AuditAction.Access, item.Node.Namespace, item.Node.Id, "recalled (weak match)", ct);
+                continue;
+            }
+
             // Recall counts as access: update stats feeding the decay model.
             Touch(item.Node);
             await _vectors.UpsertAsync(item.Node, ct);
@@ -320,6 +346,92 @@ public sealed class OllMemMemoryEngine : IMemoryEngine
 
         return ranked;
     }
+
+    private List<ScoredMemory> FlagWeakMatches(List<ScoredMemory> ranked)
+    {
+        if (ranked.Count == 0)
+            return ranked;
+
+        var best = ranked.Max(s => s.Similarity);
+        var relativeFloor = _recall.WeakRelativeToTop > 0 ? best * _recall.WeakRelativeToTop : 0;
+
+        return ranked
+            .Select(s => s with
+            {
+                WeakMatch = s.Similarity < _recall.WeakSimilarity || s.Similarity < relativeFloor,
+            })
+            .ToList();
+    }
+
+    // ---- Inspection ---------------------------------------------------------
+
+    public async ValueTask<MemoryDetail?> GetAsync(
+        string owner,
+        Guid id,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(owner))
+            throw new ArgumentException("owner is required.", nameof(owner));
+
+        var node = await _vectors.GetAsync(id, ct);
+        if (node is null || !(await VisibleOwnersAsync(owner, includeLinkedOwners, ct)).Contains(node.Namespace.Owner))
+            return null;
+
+        var successor = node.SupersededBy is { } successorId ? await _vectors.GetAsync(successorId, ct) : null;
+        var predecessors = (await _vectors.ListHistoryAsync(node.Namespace, ct))
+            .Where(n => n.SupersededBy == node.Id)
+            .OrderBy(n => n.CreatedAt)
+            .ToList();
+
+        return new MemoryDetail(node, node.CreatedAt, await ResolveRetiredAtAsync(node, ct), successor, predecessors);
+    }
+
+    public async ValueTask<MemoryPage> ListAsync(
+        Namespace ns,
+        MemoryStatus? status = null,
+        int offset = 0,
+        int limit = 50,
+        CancellationToken ct = default)
+    {
+        offset = Math.Max(0, offset);
+        limit = Math.Clamp(limit, 1, 500);
+
+        var matching = (await _vectors.ListHistoryAsync(ns, ct))
+            .Where(n => status is null || n.Status == status)
+            .OrderByDescending(n => n.CreatedAt)
+            .ThenBy(n => n.Id)
+            .ToList();
+
+        return new MemoryPage(matching.Skip(offset).Take(limit).ToList(), matching.Count, offset);
+    }
+
+    public async ValueTask<IReadOnlyList<NamespaceStats>> StatsAsync(
+        string owner,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(owner))
+            throw new ArgumentException("owner is required.", nameof(owner));
+
+        var owners = await VisibleOwnersAsync(owner, includeLinkedOwners, ct);
+        return (await _vectors.ListOwnersHistoryAsync(owners, ct))
+            .GroupBy(n => n.Namespace.Key)
+            .Select(g => new NamespaceStats(
+                g.First().Namespace,
+                g.Count(n => n.Status == MemoryStatus.Active),
+                g.Count(n => n.Status == MemoryStatus.Superseded),
+                g.Count(n => n.Status == MemoryStatus.Consolidated),
+                g.Max(n => (DateTimeOffset?)n.CreatedAt)))
+            .OrderBy(s => s.Namespace.Key, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private async ValueTask<IReadOnlySet<string>> VisibleOwnersAsync(
+        string owner, bool includeLinkedOwners, CancellationToken ct) =>
+        includeLinkedOwners
+            ? new HashSet<string>(await _ownerLinks.GetLinkedOwnersAsync(owner, ct), StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>([owner], StringComparer.OrdinalIgnoreCase);
 
     public async ValueTask<IReadOnlyList<GraphEdge>> NeighborsAsync(
         Namespace ns,

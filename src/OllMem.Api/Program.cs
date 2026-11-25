@@ -40,6 +40,7 @@ builder.Services.AddOllMemOllamaModels(o =>
 builder.Services.AddOllMemMemory(o =>
 {
     o.MasterKeyBase64 = builder.Configuration["OllMem:MasterKeyBase64"];
+    builder.Configuration.GetSection("OllMem:Recall").Bind(o.Recall);
 });
 
 builder.Services.AddProblemDetails();
@@ -113,8 +114,58 @@ v1.MapPost("/recall", async (RecallRequest req, HttpContext ctx, IMemoryEngine e
     if (string.IsNullOrWhiteSpace(req.Query))
         return Results.BadRequest(new { error = "query is required" });
 
-    var results = await engine.RecallAsync(ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, ct);
+    if (req.MinSimilarity is < 0 or > 1)
+        return Results.BadRequest(new { error = "minSimilarity must be within [0, 1]" });
+
+    var results = await engine.RecallAsync(
+        ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, ct);
     return Results.Ok(results.Select(ScoredMemoryDto.From).ToList());
+});
+
+// One memory by id, whatever its status, with its supersession neighbours.
+// A caller verified by signature only sees its own owner's memories: owner
+// links are not authenticated, so they don't widen what a signed caller reads.
+v1.MapGet("/memories/{id:guid}", async (
+    Guid id, string? owner, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    var req = new RememberRequest { Owner = owner ?? "" };
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    var detail = await engine.GetAsync(ns.Owner, id, includeLinkedOwners: !IsSigned(ctx), ct);
+    return detail is null ? Results.NotFound() : Results.Ok(MemoryDetailDto.From(detail));
+});
+
+// Page through one exact namespace, newest first.
+v1.MapGet("/memories", async (
+    string owner, string scope, string scopeId, string? status, int? offset, int? limit,
+    HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    var req = new RememberRequest { Owner = owner, Scope = scope, ScopeId = scopeId };
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    MemoryStatus? parsedStatus = null;
+    if (!string.IsNullOrWhiteSpace(status))
+    {
+        if (!Enum.TryParse<MemoryStatus>(status, ignoreCase: true, out var s) || !Enum.IsDefined(s))
+            return Results.BadRequest(new { error = "status must be one of: Active, Superseded, Consolidated" });
+        parsedStatus = s;
+    }
+
+    var page = await engine.ListAsync(ns, parsedStatus, offset ?? 0, limit ?? 50, ct);
+    return Results.Ok(MemoryPageDto.From(page, ns));
+});
+
+// Counts by status for every namespace of an owner.
+v1.MapGet("/stats", async (string? owner, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    var req = new RememberRequest { Owner = owner ?? "" };
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    var stats = await engine.StatsAsync(ns.Owner, includeLinkedOwners: !IsSigned(ctx), ct);
+    return Results.Ok(new { namespaces = stats.Select(NamespaceStatsDto.From).ToList() });
 });
 
 // Graph traversal: relationships for an entity (REQ-3.1). asOf traverses the
@@ -246,6 +297,9 @@ v1.MapGet("/audit", async (string? owner, string? scope, string? scopeId, IAudit
 });
 
 app.Run();
+
+static bool IsSigned(HttpContext ctx) =>
+    ctx.Items.TryGetValue(SignatureAuthMiddleware.OwnerItemKey, out var v) && v is string;
 
 // Exposed so WebApplicationFactory can drive the app in integration tests.
 public partial class Program;

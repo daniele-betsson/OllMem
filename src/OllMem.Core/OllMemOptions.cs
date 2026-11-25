@@ -23,4 +23,7 @@ public sealed class OllMemOptions
 
     /// <summary>Semantic conflict-detection thresholds (PRD REQ-2.2).</summary>
     public ReconciliationOptions Reconciliation { get; set; } = new();
+
+    /// <summary>Relevance floor and weak-match thresholds for recall.</summary>
+    public RecallOptions Recall { get; set; } = new();
 }

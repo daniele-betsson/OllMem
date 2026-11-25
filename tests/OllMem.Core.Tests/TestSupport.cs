@@ -34,7 +34,8 @@ public static class EngineFactory
         IVectorStore? vectors = null,
         IFactReconciler? reconciler = null,
         IMemoryConsolidator? consolidator = null,
-        ReconciliationOptions? reconciliation = null)
+        ReconciliationOptions? reconciliation = null,
+        RecallOptions? recall = null)
     {
         var clock = new TestClock(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
         var audit = new HashChainedAuditLog();
@@ -51,7 +52,8 @@ public static class EngineFactory
             ownerLinks,
             reconciler,
             consolidator,
-            reconciliation);
+            reconciliation,
+            recall);
 
         return (engine, clock, audit);
     }

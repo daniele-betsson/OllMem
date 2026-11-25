@@ -70,14 +70,28 @@ builder.Services.AddOllMemOllamaModels(o =>
 
 // The OllMem stack. Provide a persistent encryption key via the
 // OLLMEM_MASTER_KEY_BASE64 environment variable; otherwise an ephemeral key is used.
+// OLLMEM_RECALL_MIN_SIMILARITY drops results below a raw similarity;
+// OLLMEM_RECALL_WEAK_SIMILARITY / OLLMEM_RECALL_WEAK_RELATIVE tune the weakMatch flag.
 builder.Services.AddOllMemMemory(o =>
 {
     o.MasterKeyBase64 = Environment.GetEnvironmentVariable("OLLMEM_MASTER_KEY_BASE64");
+    o.Recall.MinSimilarity = ReadDouble("OLLMEM_RECALL_MIN_SIMILARITY") ?? o.Recall.MinSimilarity;
+    o.Recall.WeakSimilarity = ReadDouble("OLLMEM_RECALL_WEAK_SIMILARITY") ?? o.Recall.WeakSimilarity;
+    o.Recall.WeakRelativeToTop = ReadDouble("OLLMEM_RECALL_WEAK_RELATIVE") ?? o.Recall.WeakRelativeToTop;
 });
 
 builder.Services
-    .AddMcpServer()
+    .AddMcpServer(o => o.ServerInstructions = OllMem.Mcp.ServerInstructions.Text)
     .WithStdioServerTransport()
     .WithToolsFromAssembly();
 
 await builder.Build().RunAsync();
+
+static double? ReadDouble(string name) =>
+    double.TryParse(
+        Environment.GetEnvironmentVariable(name),
+        System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture,
+        out var value)
+        ? value
+        : null;

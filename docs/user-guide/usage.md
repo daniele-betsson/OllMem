@@ -102,8 +102,34 @@ Each result comes with these scores:
   asked from (1 = the same namespace, lower for a sibling scope or a linked
   identity — see [One person, several machines](#one-person-several-machines))
 - `finalScore` — similarity × freshness × affinity; results are sorted by this
+- `weakMatch` — `true` when the result is probably filler rather than an answer:
+  its similarity is well below the best result's (under 75% of it by default),
+  or under the absolute threshold you configured. Weak matches are still
+  returned, but they don't count as a use of the memory, so noise can't earn
+  freshness by turning up in searches
 
-`topK` is how many results you want (1–100, default 5).
+`topK` is how many results you want (1–100, default 5). It is a ceiling, not
+a promise: add `"minSimilarity": 0.3` to drop anything whose meaning is less
+than that close to your question. The floor (like the weak-match test) looks at
+`similarity` alone, so an old memory that is genuinely relevant is ranked lower
+but never thrown away for being old. See
+[Relevance thresholds](configuration.md#relevance-thresholds) to set a default.
+
+### Looking a memory up by id
+
+```bash
+curl -s "$BASE/v1/memories/<id>?owner=demo"                        # one memory, any status
+curl -s "$BASE/v1/memories?owner=demo&scope=user&scopeId=u1&status=superseded&limit=20"
+curl -s "$BASE/v1/stats?owner=demo"                                # counts per namespace
+```
+
+`/v1/memories/<id>` returns the memory whatever its status, with `validFrom`,
+`validTo`, the memory that replaced it (`supersededBy`) and the ones it replaced
+(`replaced`), so a `supersededId` from a remember call can be followed. It only
+returns memories of the owner asking (and, without request signing, of the
+owners linked to it). `/v1/memories` pages through one exact namespace, newest
+first; `status` is `active`, `superseded` or `consolidated`. None of these count
+as a use of the memory.
 
 ## Looking back in time
 
@@ -304,7 +330,10 @@ chain visibly.
 | `POST /v1/keypair` | Make a signing keypair (for [request signing](configuration.md#locking-the-door-request-signing)) |
 | `POST /v1/remember` | Save one fact you provide |
 | `POST /v1/extract` | Read a transcript and save the facts it finds |
-| `POST /v1/recall` | Search memories by meaning (add `asOf` to search the past) |
+| `POST /v1/recall` | Search memories by meaning (add `asOf` to search the past, `minSimilarity` for a relevance floor) |
+| `GET  /v1/memories/{id}` | One memory by id, any status, with what it replaced and what replaced it |
+| `GET  /v1/memories` | Page through one namespace's memories, newest first, optionally by status |
+| `GET  /v1/stats` | Memory counts by status for every namespace of an owner |
 | `GET  /v1/neighbors` | List an entity's relationships (add `asOf` for the past) |
 | `GET  /v1/history` | The full timeline of one relationship |
 | `POST /v1/consolidate` | Promote a session's memories into an agent or user scope |
@@ -322,7 +351,11 @@ these memory tools with zero extra code:
 |------|-----------------------------------|
 | `ollmem_remember` | Save one fact |
 | `ollmem_extract` | Save all facts from a conversation |
-| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past) |
+| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `compact` returns ids and snippets only) |
+| `ollmem_get` | Fetch one memory by id, with what it replaced and what replaced it |
+| `ollmem_list` | Page through one namespace's memories |
+| `ollmem_stats` | Count memories per namespace |
+| `ollmem_health` | Which storage and models are actually in use, and the recall thresholds |
 | `ollmem_neighbors` | Browse what it knows about something |
 | `ollmem_history` | See how something changed, and when |
 | `ollmem_consolidate` | Wrap up a session into durable memory |

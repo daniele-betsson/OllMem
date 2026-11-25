@@ -37,6 +37,36 @@ public readonly record struct ConsolidateResult(
     IReadOnlyList<Guid> RetiredSessionIds,
     bool DryRun);
 
+/// <summary>One memory with everything known about its place in history.</summary>
+/// <param name="Node">The memory itself.</param>
+/// <param name="ValidFrom">When it became the current state (its creation).</param>
+/// <param name="ValidTo">When it stopped being current; null while it still is.</param>
+/// <param name="Successor">The memory that replaced it, if it was superseded or consolidated one for one.</param>
+/// <param name="Predecessors">Memories it replaced, oldest first.</param>
+public sealed record MemoryDetail(
+    MemoryNode Node,
+    DateTimeOffset ValidFrom,
+    DateTimeOffset? ValidTo,
+    MemoryNode? Successor,
+    IReadOnlyList<MemoryNode> Predecessors);
+
+/// <summary>One page of a namespace's memories, newest first.</summary>
+/// <param name="Items">The memories on this page.</param>
+/// <param name="Total">How many memories match the filter across all pages.</param>
+/// <param name="Offset">The offset this page starts at.</param>
+public sealed record MemoryPage(IReadOnlyList<MemoryNode> Items, int Total, int Offset);
+
+/// <summary>Memory counts for one namespace, by status.</summary>
+public sealed record NamespaceStats(
+    Namespace Namespace,
+    int Active,
+    int Superseded,
+    int Consolidated,
+    DateTimeOffset? LastWriteAt)
+{
+    public int Total => Active + Superseded + Consolidated;
+}
+
 /// <summary>
 /// High-level orchestrator that ties the hybrid datastore, extraction,
 /// encryption, audit and reranking together — the surface the SDKs and API
@@ -70,11 +100,54 @@ public interface IMemoryEngine
     /// A historical read leaves access stats untouched so it cannot distort
     /// the decay model.
     /// </param>
+    /// <param name="minSimilarity">
+    /// Drop results below this raw similarity, overriding
+    /// <c>RecallOptions.MinSimilarity</c> for this call. Null uses the configured floor.
+    /// </param>
     ValueTask<IReadOnlyList<ScoredMemory>> RecallAsync(
         Namespace ns,
         string query,
         int topK = 5,
         DateTimeOffset? asOf = null,
+        double? minSimilarity = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// One memory by id, whatever its status, with its validity window and the
+    /// memories either side of it in its supersession chain. Returns null when
+    /// the id is unknown or belongs to an owner the caller cannot see. Reading
+    /// a memory this way does not count as an access.
+    /// </summary>
+    /// <param name="owner">The caller's owner identity.</param>
+    /// <param name="includeLinkedOwners">
+    /// Also allow memories of owners linked to <paramref name="owner"/>, as
+    /// recall does. Callers authenticated by signature pass false, since
+    /// linking is not an authenticated operation.
+    /// </param>
+    ValueTask<MemoryDetail?> GetAsync(
+        string owner,
+        Guid id,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Page through one namespace's memories, newest first, optionally filtered
+    /// by status. Listing does not count as an access.
+    /// </summary>
+    ValueTask<MemoryPage> ListAsync(
+        Namespace ns,
+        MemoryStatus? status = null,
+        int offset = 0,
+        int limit = 50,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Counts by status for every namespace belonging to <paramref name="owner"/>
+    /// (and, optionally, to the owners linked to it).
+    /// </summary>
+    ValueTask<IReadOnlyList<NamespaceStats>> StatsAsync(
+        string owner,
+        bool includeLinkedOwners = true,
         CancellationToken ct = default);
 
     /// <summary>Graph traversal: outgoing relationships for an entity (REQ-3.1).</summary>

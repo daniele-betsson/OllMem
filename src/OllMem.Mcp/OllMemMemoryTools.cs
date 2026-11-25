@@ -78,10 +78,15 @@ public static class OllMemMemoryTools
         });
     }
 
+    // Length of the statement snippet in a compact recall.
+    private const int CompactSnippetLength = 160;
+
     [McpServerTool(Name = "ollmem_recall")]
     [Description("Recall the most relevant memories for a query using hybrid semantic search with time-aware " +
-                 "reranking (recent and frequently used facts are prioritised). Returns ranked memories with scores. " +
-                 "Pass asOf to answer as the memory stood at a past instant instead of now.")]
+                 "reranking (recent and frequently used facts are prioritised). Returns ranked memories with scores; " +
+                 "weakMatch marks results that are probably filler rather than answers. Pass asOf to answer as the " +
+                 "memory stood at a past instant instead of now, and compact=true for a token-cheap list of ids " +
+                 "and snippets (fetch the full memory with ollmem_get).")]
     public static async Task<string> RecallAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
@@ -92,19 +97,172 @@ public static class OllMemMemoryTools
         [Description("Optional ISO-8601 instant, e.g. '2026-01-31T00:00:00Z'. Recall the memory as it stood " +
                      "then: facts recorded later are invisible and facts retired since are current again. " +
                      "A historical recall does not count as an access.")] string? asOf = null,
+        [Description("Optional relevance floor (0-1): drop results whose raw similarity is below it. " +
+                     "Overrides the server's configured floor for this call.")] double? minSimilarity = null,
+        [Description("Return only id, namespace, a short snippet and the scores. Default false.")] bool compact = false,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
-        var results = await engine.RecallAsync(ns, query, Math.Clamp(topK, 1, 100), ParseAsOf(asOf), ct);
+        var results = await engine.RecallAsync(
+            ns, query, Math.Clamp(topK, 1, 100), ParseAsOf(asOf), minSimilarity, ct);
+
+        if (compact)
+        {
+            return Serialize(results.Select(s => new
+            {
+                id = s.Node.Id,
+                @namespace = s.Node.Namespace.Key,
+                snippet = Snippet(s.Node.Statement),
+                similarity = Math.Round(s.Similarity, 4),
+                finalScore = Math.Round(s.FinalScore, 4),
+                weakMatch = s.WeakMatch,
+            }));
+        }
+
         return Serialize(results.Select(s => new
         {
             memory = ToMemory(s.Node),
-            @namespace = new { s.Node.Namespace.Owner, scope = s.Node.Namespace.Scope.ToString(), s.Node.Namespace.ScopeId },
+            @namespace = ToNamespace(s.Node.Namespace),
             similarity = Math.Round(s.Similarity, 4),
             decayWeight = Math.Round(s.DecayWeight, 4),
             namespaceAffinity = Math.Round(s.NamespaceAffinity, 4),
             finalScore = Math.Round(s.FinalScore, 4),
+            weakMatch = s.WeakMatch,
         }));
+    }
+
+    [McpServerTool(Name = "ollmem_get")]
+    [Description("Fetch one memory by id, whatever its status, with when it was current (validFrom/validTo), " +
+                 "the memory that replaced it and the ones it replaced. Use after a compact recall, or to inspect " +
+                 "a supersededId. Memories of unlinked owners are never returned. Does not count as an access.")]
+    public static async Task<string> GetAsync(
+        IMemoryEngine engine,
+        [Description("Owner identity (e.g. tenant or signing key).")] string owner,
+        [Description("The memory id (a GUID).")] string id,
+        CancellationToken ct = default)
+    {
+        if (!Guid.TryParse(id, out var memoryId))
+            throw new ArgumentException("id must be a GUID.", nameof(id));
+
+        var detail = await engine.GetAsync(owner, memoryId, includeLinkedOwners: true, ct);
+        if (detail is null)
+            return Serialize(new { found = false, id = memoryId });
+
+        return Serialize(new
+        {
+            found = true,
+            memory = ToMemory(detail.Node),
+            @namespace = ToNamespace(detail.Node.Namespace),
+            validFrom = detail.ValidFrom,
+            validTo = detail.ValidTo,
+            current = detail.ValidTo is null,
+            supersededBy = detail.Successor is { } successor ? ToMemory(successor) : null,
+            replaced = detail.Predecessors.Select(ToMemory),
+        });
+    }
+
+    [McpServerTool(Name = "ollmem_list")]
+    [Description("Page through the memories of one exact namespace, newest first, optionally filtered by status " +
+                 "(Active, Superseded or Consolidated). Unlike recall this does not broaden to other namespaces " +
+                 "and does not count as an access.")]
+    public static async Task<string> ListAsync(
+        IMemoryEngine engine,
+        [Description("Owner identity (e.g. tenant or signing key).")] string owner,
+        [Description("Memory tier: user, agent, or session.")] string scope,
+        [Description("Identifier within the scope.")] string scopeId,
+        [Description("Optional status filter: Active, Superseded or Consolidated.")] string? status = null,
+        [Description("How many memories to skip. Default 0.")] int offset = 0,
+        [Description("Page size (1-500). Default 50.")] int limit = 50,
+        [Description("Return snippets instead of full memories. Default false.")] bool compact = false,
+        CancellationToken ct = default)
+    {
+        var ns = ResolveNamespace(owner, scope, scopeId);
+        var page = await engine.ListAsync(ns, ParseStatus(status), offset, limit, ct);
+
+        return Serialize(new
+        {
+            @namespace = ns.Key,
+            total = page.Total,
+            offset = page.Offset,
+            count = page.Items.Count,
+            memories = compact
+                ? page.Items.Select(n => (object)new { id = n.Id, status = n.Status.ToString(), snippet = Snippet(n.Statement), createdAt = n.CreatedAt })
+                : page.Items.Select(ToMemory),
+        });
+    }
+
+    [McpServerTool(Name = "ollmem_stats")]
+    [Description("Count memories by status in every namespace of an owner, including the owners linked to it, " +
+                 "so you can see which scopes and scopeIds actually hold memory.")]
+    public static async Task<string> StatsAsync(
+        IMemoryEngine engine,
+        [Description("Owner identity (e.g. tenant or signing key).")] string owner,
+        [Description("Include namespaces of linked owners. Default true.")] bool includeLinkedOwners = true,
+        CancellationToken ct = default)
+    {
+        var stats = await engine.StatsAsync(owner, includeLinkedOwners, ct);
+        return Serialize(new
+        {
+            namespaces = stats.Count,
+            active = stats.Sum(s => s.Active),
+            total = stats.Sum(s => s.Total),
+            byNamespace = stats.Select(s => new
+            {
+                @namespace = ToNamespace(s.Namespace),
+                active = s.Active,
+                superseded = s.Superseded,
+                consolidated = s.Consolidated,
+                lastWriteAt = s.LastWriteAt,
+            }),
+        });
+    }
+
+    [McpServerTool(Name = "ollmem_health")]
+    [Description("Report how this OllMem server is running: version, storage backend, which embedding model and " +
+                 "language model are in use (or whether it fell back to the offline components), recall " +
+                 "thresholds and memory counts. Use it when recall quality looks off.")]
+    public static async Task<string> HealthAsync(
+        IServiceProvider services,
+        [Description("Also verify the whole audit hash chain (slower on large logs). Default false.")] bool verifyAudit = false,
+        CancellationToken ct = default)
+    {
+        var embeddings = services.GetService(typeof(IEmbeddingService)) as IEmbeddingService;
+        var vectors = services.GetService(typeof(IVectorStore)) as IVectorStore;
+        var recall = services.GetService(typeof(OllMem.Core.Retrieval.RecallOptions)) as OllMem.Core.Retrieval.RecallOptions;
+        var ollamaOptions = services.GetService(typeof(OllMem.Models.Ollama.OllamaOptions)) as OllMem.Models.Ollama.OllamaOptions;
+        var ollama = services.GetService(typeof(OllMem.Models.Ollama.OllamaClient)) as OllMem.Models.Ollama.OllamaClient;
+        var audit = services.GetService(typeof(IAuditLog)) as IAuditLog;
+
+        int? activeMemories = vectors is null ? null : (await vectors.ListAllActiveAsync(ct)).Count;
+        bool? auditIntact = verifyAudit && audit is not null ? await audit.VerifyAsync(ct) : null;
+
+        return Serialize(new
+        {
+            status = "ok",
+            version = typeof(OllMemMemoryTools).Assembly
+                .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+                .FirstOrDefault()?.InformationalVersion,
+            storage = TypeName(vectors),
+            embeddings = new { implementation = TypeName(embeddings), dimensions = embeddings?.Dimensions },
+            extractor = TypeName(services.GetService(typeof(IFactExtractor))),
+            reconciler = TypeName(services.GetService(typeof(IFactReconciler))),
+            consolidator = TypeName(services.GetService(typeof(IMemoryConsolidator))),
+            ollama = ollamaOptions is null
+                ? null
+                : new
+                {
+                    endpoint = ollamaOptions.Endpoint,
+                    available = ollama?.IsAvailable,
+                    embeddingModel = ollamaOptions.EmbeddingModel,
+                    chatModel = ollamaOptions.ChatModel,
+                },
+            recall = recall is null
+                ? null
+                : new { recall.MinSimilarity, recall.WeakSimilarity, recall.WeakRelativeToTop },
+            activeMemories,
+            auditChainIntact = auditIntact,
+        });
     }
 
     [McpServerTool(Name = "ollmem_neighbors")]
@@ -253,6 +411,24 @@ public static class OllMemMemoryTools
         return new Namespace(owner, parsed, string.IsNullOrWhiteSpace(scopeId) ? "default" : scopeId);
     }
 
+    private static MemoryStatus? ParseStatus(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        if (Enum.TryParse<MemoryStatus>(value, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
+            return parsed;
+
+        throw new ArgumentException("status must be one of: Active, Superseded, Consolidated.", nameof(value));
+    }
+
+    private static string Snippet(string statement) =>
+        statement.Length <= CompactSnippetLength ? statement : statement[..CompactSnippetLength].TrimEnd() + "…";
+
+    private static string? TypeName(object? service) => service?.GetType().Name;
+
+    private static object ToNamespace(Namespace ns) =>
+        new { ns.Owner, scope = ns.Scope.ToString(), ns.ScopeId };
+
     private static object ToMemory(MemoryNode n) => new
     {
         id = n.Id,
@@ -263,6 +439,7 @@ public static class OllMemMemoryTools
         createdAt = n.CreatedAt,
         lastAccessedAt = n.LastAccessedAt,
         retiredAt = n.RetiredAt,
+        supersededBy = n.SupersededBy,
     };
 
     private static string Serialize(object value) => JsonSerializer.Serialize(value, Json);

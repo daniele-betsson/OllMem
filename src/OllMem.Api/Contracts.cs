@@ -42,6 +42,45 @@ public sealed record RecallRequest : ScopedRequest
     /// of now. A historical recall does not update access statistics.
     /// </summary>
     public DateTimeOffset? AsOf { get; init; }
+
+    /// <summary>
+    /// Optional relevance floor (0..1) on raw similarity, overriding the
+    /// configured <c>OllMem:Recall:MinSimilarity</c> for this request.
+    /// </summary>
+    public double? MinSimilarity { get; init; }
+}
+
+/// <summary>One memory by id with its validity window and supersession neighbours.</summary>
+public sealed record MemoryDetailDto(
+    MemoryDto Memory,
+    NamespaceDto Namespace,
+    DateTimeOffset ValidFrom,
+    DateTimeOffset? ValidTo,
+    bool Current,
+    MemoryDto? SupersededBy,
+    IReadOnlyList<MemoryDto> Replaced)
+{
+    public static MemoryDetailDto From(MemoryDetail d) => new(
+        MemoryDto.From(d.Node),
+        NamespaceDto.From(d.Node.Namespace),
+        d.ValidFrom,
+        d.ValidTo,
+        d.ValidTo is null,
+        d.Successor is { } s ? MemoryDto.From(s) : null,
+        d.Predecessors.Select(MemoryDto.From).ToList());
+}
+
+public sealed record MemoryPageDto(string Namespace, int Total, int Offset, IReadOnlyList<MemoryDto> Memories)
+{
+    public static MemoryPageDto From(MemoryPage page, Namespace ns) =>
+        new(ns.Key, page.Total, page.Offset, page.Items.Select(MemoryDto.From).ToList());
+}
+
+public sealed record NamespaceStatsDto(
+    NamespaceDto Namespace, int Active, int Superseded, int Consolidated, DateTimeOffset? LastWriteAt)
+{
+    public static NamespaceStatsDto From(NamespaceStats s) =>
+        new(NamespaceDto.From(s.Namespace), s.Active, s.Superseded, s.Consolidated, s.LastWriteAt);
 }
 
 /// <summary>Promote a session namespace's memories into a durable one.</summary>
@@ -73,11 +112,12 @@ public sealed record MemoryDto(
     int AccessCount,
     DateTimeOffset CreatedAt,
     DateTimeOffset LastAccessedAt,
-    DateTimeOffset? RetiredAt)
+    DateTimeOffset? RetiredAt,
+    Guid? SupersededBy = null)
 {
     public static MemoryDto From(MemoryNode n) => new(
         n.Id, n.Statement, EdgeDto.From(n.Edge), n.Status.ToString(),
-        n.BlobRef, n.AccessCount, n.CreatedAt, n.LastAccessedAt, n.RetiredAt);
+        n.BlobRef, n.AccessCount, n.CreatedAt, n.LastAccessedAt, n.RetiredAt, n.SupersededBy);
 }
 
 public sealed record RememberResponse(MemoryDto Memory, Guid? SupersededId, string Outcome)
@@ -128,7 +168,8 @@ public sealed record ScoredMemoryDto(
     double Similarity,
     double DecayWeight,
     double NamespaceAffinity,
-    double FinalScore)
+    double FinalScore,
+    bool WeakMatch)
 {
     public static ScoredMemoryDto From(ScoredMemory s) => new(
         MemoryDto.From(s.Node),
@@ -136,7 +177,8 @@ public sealed record ScoredMemoryDto(
         Math.Round(s.Similarity, 4),
         Math.Round(s.DecayWeight, 4),
         Math.Round(s.NamespaceAffinity, 4),
-        Math.Round(s.FinalScore, 4));
+        Math.Round(s.FinalScore, 4),
+        s.WeakMatch);
 }
 
 public sealed record KeyPairResponse(string PublicKeyHex, string PrivateKeyHex);

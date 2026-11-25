@@ -46,6 +46,7 @@ public static class OllMemServiceCollectionExtensions
 
         // Retrieval lifecycle.
         services.TryAddSingleton<IDecayScorer>(_ => new SoftDecayScorer(options.Decay));
+        services.TryAddSingleton(options.Recall);
 
         // Auto-extraction (rule-based default).
         services.TryAddSingleton<IFactExtractor, RuleBasedFactExtractor>();

@@ -181,7 +181,11 @@ twice is harmless; the second run finds nothing left to promote.
 | Tool | Purpose |
 | --- | --- |
 | `ollmem_remember` | Store one fact; optional subject/predicate/object triple. |
-| `ollmem_recall` | Hybrid semantic search with decay + namespace-affinity reranking; `asOf` reads the past. |
+| `ollmem_recall` | Hybrid semantic search with decay + namespace-affinity reranking; `asOf` reads the past, `minSimilarity` sets a relevance floor, `compact` returns ids + snippets. Results carry `weakMatch` — treat those as filler. |
+| `ollmem_get` | One memory by id, any status, with its validity window, successor and predecessors. |
+| `ollmem_list` | Page through one exact namespace, newest first, optionally by status. |
+| `ollmem_stats` | Memory counts by status per namespace (linked owners included). |
+| `ollmem_health` | Storage backend, embedding/LLM in use (or offline fallback), recall thresholds, counts. |
 | `ollmem_extract` | Mine a transcript for facts and store them in bulk. |
 | `ollmem_neighbors` | Traverse the knowledge graph for an entity, optionally filtered by predicate; `asOf` reads the past. |
 | `ollmem_history` | Every version of a relation over time, each with the window it was true for. |

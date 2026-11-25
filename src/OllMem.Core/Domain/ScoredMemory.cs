@@ -11,9 +11,16 @@ namespace OllMem.Core.Domain;
 /// against (1.0 = exact match, lower for sibling scopeIds/scopes/owners).
 /// </param>
 /// <param name="FinalScore">similarity × decayWeight × namespaceAffinity, used for ranking (PRD REQ-4.2).</param>
+/// <param name="WeakMatch">
+/// The similarity is low enough that this is probably filler rather than an
+/// answer: below the configured absolute threshold, or well below the best
+/// result's similarity (see <c>RecallOptions</c>). A weak match is returned but
+/// does not count as a use of the memory.
+/// </param>
 public readonly record struct ScoredMemory(
     MemoryNode Node,
     double Similarity,
     double DecayWeight,
     double NamespaceAffinity,
-    double FinalScore);
+    double FinalScore,
+    bool WeakMatch = false);
