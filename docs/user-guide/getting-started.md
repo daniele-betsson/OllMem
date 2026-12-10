@@ -102,5 +102,10 @@ question about them. 🎉
 
 - [Using OllMem](usage.md) — everything else it can do (updating facts, the
   knowledge graph, the audit log, plugging it into Claude Desktop).
+- Open <http://localhost:5021/admin> — the [admin panel](usage.md#the-admin-panel-admin):
+  browse memories, confirm what a model extracted, check the audit log, back up.
+- [Use it from anywhere](usage.md#use-it-from-anywhere-remote-mcp) — reach the
+  same memory from another machine or from claude.ai.
+- [Backups and moving between machines](usage.md#backups-and-moving-between-machines-export-import-migrate).
 - [Configuration](configuration.md) — keep memories forever, share them
   across machines, switch models, turn on security.

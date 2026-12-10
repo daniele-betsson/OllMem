@@ -58,7 +58,8 @@ new code (it offers to pull for you when the checkout is clean).
 Options:
   --prefix PATH        Installation to update        (default: ~/.ollmem)
   --add api|mcp|both   Also install a component the original install skipped
-                       (the browser dashboard at /graph needs the HTTP API)
+                       (the /graph dashboard, the /admin panel and remote
+                       MCP at /mcp need the HTTP API)
   --port N             HTTP API port when adding the API  (default: 5021)
   --no-pull            Never git pull; build the checkout as-is
   --hooks              Install OllMem's hooks for every agent found without them

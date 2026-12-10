@@ -435,9 +435,11 @@ it (`trust`):
 A `Candidate` ranks at 0.9× (about as if it were a little older); it is never
 hidden. A `Rejected` memory never comes back in recall or the graph.
 
-**Only a person changes trust.** There is no MCP tool or API endpoint for it, so
-an agent can't promote its own conclusions. From a terminal, against the same
-store your MCP server uses (same environment variables):
+**Only a person changes trust.** There is no MCP tool and no `/v1` endpoint
+for it, so an agent can't promote its own conclusions. A person does it in the
+[admin panel](#the-admin-panel-admin) (the Candidates tab, or Confirm and
+Reject on any memory), or from a terminal, against the same store your MCP
+server uses (same environment variables):
 
 ```bash
 ollmem-mcp trust list                              # unconfirmed candidates
@@ -567,6 +569,101 @@ curl -s "$BASE/v1/graph?owner=demo&scope=user&scopeId=u1"
 curl -s "$BASE/v1/graph?fromOwner=laptop-key&fromScope=user&fromScopeId=u1"
 ```
 
+## Documents (`/v1/documents`)
+
+A README, a design doc or meeting notes can be stored whole. OllMem cuts it
+into chunks and stores each as a memory that recall finds on its own; the
+document's header and all its chunks share the graph subject `doc:<slug of
+title>` and the tag `document`:
+
+```bash
+curl -s -X POST $BASE/v1/documents -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"agent","scopeId":"claude-code",
+  "title":"Install guide","text":"# Install\n\nRun ./install.sh ...","strategy":"markdown"}'
+
+curl -s "$BASE/v1/neighbors?owner=demo&scope=agent&scopeId=claude-code&subject=doc:install-guide"
+```
+
+Strategies: `paragraph` (the default: paragraphs packed up to `maxChunkChars`,
+1200 unless you say otherwise), `sentence`, `markdown` (a chunk never spans two
+headings and starts with its heading path, e.g. `Install > macOS`) and `fixed`
+(overlapping windows, for text with no structure). Store the same title again
+and OllMem keeps the chunks that didn't change, replaces the ones that did and
+retires any past the new end, so history shows what the document said before.
+Pass `"extract": true` to also pull standalone facts out of each chunk (they
+arrive as unconfirmed candidates).
+
+## Why was this mentioned? (`/v1/memories/{id}/why`)
+
+Every recall records, for each memory it returns, its rank and every factor of
+its score: similarity, decay, namespace affinity, lifecycle, trust, experience
+and the exact-word (lexical) boost. Ask for them later:
+
+```bash
+curl -s -X POST $BASE/v1/memories/<id>/why -H 'Content-Type: application/json' \
+  -d '{"owner":"demo","query":"where does the user live"}'
+```
+
+With `query`, you get only the recalls of that question; without it, the most
+recent recalls of any question. The log keeps a digest of each query, never its
+text, so it can match a question you ask again but can't tell anyone what was
+asked. Recalls from before these traces existed are counted but have no
+breakdown.
+
+## Backups and moving between machines (export, import, migrate)
+
+A **bundle** is a signed JSON file holding memories (history and erasures
+included), owner links and suppressions. On the machine with the store:
+
+```bash
+ollmem-mcp keygen > ~/.ollmem/bundle-key.json        # once: a key to sign bundles with
+ollmem-mcp export --owner demo --out demo.json --key-file ~/.ollmem/bundle-key.json
+ollmem-mcp import demo.json --dry-run --expect-key <publicKeyHex from bundle-key.json>
+ollmem-mcp import demo.json --expect-key <publicKeyHex>
+ollmem-mcp migrate --from sqlite:$HOME/.ollmem/ollmem.db --to git:$HOME/ollmem-memory
+```
+
+The commands use the same `OLLMEM_*` environment as the MCP server, so they
+open the same store. Without `--owner`, export takes the whole store; with it,
+the owners linked to that one come too unless you pass `--no-linked`. Import
+merges by memory id:
+
+- a memory **forgotten** here never comes back, whatever the bundle says, and a
+  memory forgotten where the bundle came from is erased here too;
+- **trust is never raised**: a memory you haven't confirmed here stays a
+  candidate even if it was confirmed elsewhere (`--as-candidates` brings every
+  new memory in unconfirmed);
+- for a memory both sides have, the **later edit** of its status, labels and
+  lesson wins, and the larger access count is kept;
+- payloads are encrypted again under this store's master key, and memories
+  embedded with a different model (a different dimension) are embedded again
+  (`--reembed` forces it when the dimensions happen to match).
+
+Every bundle is signed. Without `--key-file` the signature only proves the file
+wasn't changed; with your own key and `--expect-key` on import, it also proves
+the file is yours. A bundle holds memory text in plaintext, like the store's
+own rows, so keep it as private as the store.
+
+`migrate` is export and import in one step, between two stores opened in the
+same process (`sqlite:PATH`, `git:PATH` or `firestore:PROJECT[/DATABASE]`). A
+git target is written as a local clone; push it yourself once it looks right.
+The same operations are on the API (`GET /v1/export`, `POST /v1/import`) and in
+the [admin panel](#the-admin-panel-admin).
+
+## The admin panel (`/admin`)
+
+Open <http://localhost:5021/admin> to browse and search every owner's
+memories without counting as recall, open one to see its history, why it was
+recalled and its audit trail, and act on it: deprioritise, archive, reinstate,
+forget (with a preview of what goes), and the decisions only a person may make,
+confirming or rejecting a candidate. Other tabs list candidates awaiting
+confirmation, owners and their links, topic suppressions, the audit log with a
+check of its hash chain, and export and import.
+
+With no admin key configured the panel answers only requests from the same
+machine. To reach it from elsewhere (a container, Cloud Run), set
+`OllMem:Admin:KeySha256`; the panel then asks for the key once per browser tab.
+
 ## Check the logbook (`/v1/audit`)
 
 Every create, read and update is written to a tamper-evident log:
@@ -607,12 +704,21 @@ chain visibly.
 | `GET  /v1/graph` | Dump the graph (+ owner links) — all namespaces, or one via owner/scope/scopeId |
 | `GET  /graph` | Interactive graph visualizer in the browser |
 | `GET  /v1/audit` | Read + verify the audit log |
+| `POST /v1/documents` | Store a document as chunks under `doc:<slug>` |
+| `POST /v1/memories/{id}/why` | The recalls that returned a memory, with their score breakdown |
+| `GET  /v1/export` | Download a signed bundle (an owner's, or the whole store) |
+| `POST /v1/import` | Merge a bundle (`dryRun`, `asCandidates`, `reembed`, `expectKey`) |
+| `POST /mcp` | The MCP tools over streamable HTTP (see [remote MCP](#use-it-from-anywhere-remote-mcp)) |
+| `GET  /admin` | The admin panel |
 
 ## Give your AI assistant a memory (MCP)
 
 OllMem also speaks **MCP** (Model Context Protocol) — the standard plug that
 AI tools like Claude Desktop use. Register it once and your assistant gets
-these memory tools with zero extra code:
+these memory tools with zero extra code. `./install.sh` registers it for you
+with Claude Desktop, Claude Code, Cursor, VS Code, the GitHub Copilot CLI, the
+Gemini CLI and Codex; the same tools are also served over HTTP at `/mcp` (see
+[Use it from anywhere](#use-it-from-anywhere-remote-mcp)).
 
 | Tool | What the assistant can do with it |
 |------|-----------------------------------|
@@ -639,6 +745,8 @@ these memory tools with zero extra code:
 | `ollmem_link_owners` | Declare two owner ids to be the same person |
 | `ollmem_unlink_owners` | Undo a link |
 | `ollmem_linked_owners` | List every owner id linked to one |
+| `ollmem_remember_document` | Store a document as linked chunks |
+| `ollmem_why` | Why a memory was recalled, with its score breakdown |
 
 There are deliberately no tools for trust: confirming or rejecting a memory is
 done by a person with `ollmem-mcp trust` (see [Trust](#trust-which-memories-a-person-stands-behind)).
@@ -666,3 +774,73 @@ alternative that shares memory across all your machines.
 
 > Note: the MCP server's logs go to *stderr*, because *stdout* is the wire the
 > protocol talks on.
+
+## Use it from anywhere (remote MCP)
+
+The HTTP server also serves every `ollmem_*` tool at `/mcp` (the MCP
+streamable HTTP transport), so a client on another machine, or claude.ai,
+can use the same memory.
+
+On your own machine with no access keys configured, `/mcp` is as open as the
+rest of the API: fine on localhost, not on a network. For anything reachable
+by others, configure **access keys**. Each names the owners its holder may act
+as; the first is the default:
+
+```bash
+KEY=$(openssl rand -hex 32)                          # give this to the client
+printf %s "$KEY" | shasum -a 256                     # put this in the config
+```
+
+```json
+"OllMem": {
+  "Mcp": {
+    "AccessKeys": [
+      { "Name": "laptop", "KeySha256": "<sha256 hex>", "Owners": ["jonathansant", "josa05"] }
+    ],
+    "PublicBaseUrl": "https://ollmem-xyz.a.run.app"
+  }
+}
+```
+
+A client then sends `Authorization: Bearer <key>`. With a key, a tool call's
+`owner` may be left blank (it becomes the key's first owner), and an owner the
+key doesn't name is refused, as is linking to one. Owner links you made
+elsewhere still widen recall, as they do on the API.
+
+```bash
+claude mcp add --transport http ollmem https://ollmem-xyz.a.run.app/mcp \
+  --header "Authorization: Bearer $KEY"
+```
+
+**claude.ai** (and other clients that sign in through OAuth) use the built-in
+OAuth 2.1 server instead: add a custom connector with the URL
+`https://<your server>/mcp`, and when it opens the OllMem sign-in page, paste
+an access key. The connection acts as that key's owners and stops working when
+the key is removed from the configuration. Only redirect addresses on the list
+in `OllMem:Mcp:OAuth:AllowedRedirectUris` (claude.ai and claude.com by
+default) and `http://localhost` ones may sign in. Tokens are signed with a key
+derived from the master key, so they survive restarts; set
+`OllMem:Mcp:PublicBaseUrl` when the server sits behind a proxy that rewrites
+the host.
+
+If `RequireSignature` is on and no access keys are configured, `/mcp` refuses
+every call. That is how `./install.sh --deploy-firebase` leaves a Cloud Run
+deployment: add a key to open it, without redeploying:
+
+```bash
+gcloud run services update ollmem --region <region> --update-env-vars \
+  "OllMem__Mcp__AccessKeys__0__Name=laptop,OllMem__Mcp__AccessKeys__0__KeySha256=<sha256 hex>,OllMem__Mcp__AccessKeys__0__Owners__0=<owner>,OllMem__Mcp__PublicBaseUrl=https://<service url>"
+```
+
+(Use the service name and region the installer printed. Its `/admin` panel
+likewise answers nothing until `OllMem__Admin__KeySha256` is set.)
+
+What a connected assistant can do is exactly the [tool list above](#give-your-ai-assistant-a-memory-mcp):
+there is still no way for it to confirm or reject memories.
+
+### Running it in a container
+
+`docker-compose.yml` runs the HTTP server (API, `/mcp`, `/admin`) with SQLite
+on a named volume. Copy `.env.example` to `.env`, fill in the master key, your
+owner and the access key's hash, then `docker compose up -d`. The image is
+published to `ghcr.io/jonathansant/ollmem` by the `docker-image` workflow.

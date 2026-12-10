@@ -16,14 +16,22 @@ OllMem.sln
 │  │  ├─ Storage/                 In-memory vector + graph + content-addressed blob
 │  │  ├─ Extraction/              RuleBasedFactExtractor (auto fact extraction)
 │  │  ├─ Security/                Ed25519, AES-256-GCM cipher, hash-chained audit
-│  │  ├─ Retrieval/               SoftDecayScorer (decay + recency/usage weight)
+│  │  ├─ Retrieval/               SoftDecayScorer (decay + recency/usage weight), LexicalIndex (BM25)
+│  ├─ Documents/               DocumentChunker (paragraph, sentence, markdown, fixed)
+│  ├─ Portability/             MemoryBundle + BundleFile (signed export/import)
 │  │  └─ Engine/                  OllMemMemoryEngine (orchestrator) + NamespaceAffinityScorer
 │  ├─ OllMem.Models.Ollama/        Model backend: local Ollama server (embeddings + extraction)
 │  ├─ OllMem.Storage.Firestore/    Google Cloud Firestore-backed persistent stores (cloud memory)
 │  ├─ OllMem.Storage.Git/          Git-synced persistent stores (shared memory across machines)
 │  ├─ OllMem.Storage.Sqlite/       SQLite-backed persistent stores
-│  ├─ OllMem.Api/                  ASP.NET Core minimal API + Ed25519 auth middleware
-│  └─ OllMem.Mcp/                  Model Context Protocol server (stdio) over the engine
+│  ├─ OllMem.Api/                  ASP.NET Core minimal API + Ed25519 auth middleware,
+│  │                               remote MCP at /mcp with access keys + OAuth 2.1 (Mcp/),
+│  │                               admin panel at /admin (Admin/, wwwroot/admin.html)
+│  ├─ OllMem.Mcp.Tools/            The ollmem_* MCP tools, shared by stdio and HTTP
+│  └─ OllMem.Mcp/                  Stdio MCP server + person-facing commands (trust,
+│                                  export, import, migrate, hook, install-hooks)
+├─ bench/
+│  └─ OllMem.Bench/                Benchmark harness: drives ollmem-mcp over JSON-RPC
 └─ tests/
    └─ OllMem.Core.Tests/           xUnit unit + API integration tests
 ```
@@ -89,7 +97,10 @@ implementations.
      `IFactReconciler`, which reports `Duplicate` (refresh the existing one),
      `Supersedes` (retire it) or `Unrelated` (store both).
    A retired memory is marked `Superseded`, stamped with `RetiredAt`, and
-   linked to its replacement — never deleted.
+   linked to its replacement — never deleted. Experience records (dead ends,
+   outcomes) and document chunks skip the semantic pass and are keyed by their
+   triple alone: neighbouring dead ends or chunks read alike but must never
+   refresh or retire one another.
 4. `IPayloadCipher` encrypts the payload with a key derived (HKDF-SHA256) from
    the master key and the namespace key, then `IBlobStore.PutAsync` stores the
    ciphertext content-addressed by SHA-256.
@@ -286,3 +297,66 @@ builder.Services.AddOllMemMemory(o =>
 - xUnit + `Microsoft.AspNetCore.Mvc.Testing` — testing
 
 AES-256-GCM, HKDF and SHA-256 come from the .NET base class library.
+
+## Remote MCP: one tool surface, two transports
+
+The tools live in `OllMem.Mcp.Tools` and know nothing about transport. The
+stdio server registers them as they are. `OllMem.Api` registers them behind
+`WithHttpTransport(Stateless = true)` and adds a call-tool filter,
+`McpOwnerPolicy`, that rewrites or refuses the `owner` and `otherOwner`
+arguments according to the caller's access key before the tool runs. The
+caller's key arrives as claims on `HttpContext.User`, set by a small
+middleware in front of `/mcp` that accepts either an access key or an OAuth
+access token. The OAuth server (`McpEndpoint`) keeps no state: client ids,
+codes and tokens are HMAC-signed JSON, and only redeemed codes are remembered,
+for their five-minute life.
+
+## Recall traces
+
+Each recall writes one access entry per returned memory, carrying a trace id
+shared by that recall, the rank, a digest of the query and every score factor
+(`RecallTrace.FormatDetail`). The detail starts with the wording recall always
+used, so older readers of the log still parse it. `WhyAsync` reads the entries
+back. Queries are never written, for the same reason memory text never is: the
+log is append-only, so anything in it outlives a forget.
+
+## Documents
+
+`RememberDocumentAsync` (`Engine/OllMemMemoryEngine.Documents.cs`) cuts the
+text with `Documents/DocumentChunker` and writes, through the ordinary write
+path:
+
+- a header `(doc:<slug>, document, "<title> (<digest of the whole text>)")`,
+  whose statement names the chunk count and strategy;
+- one memory per chunk, `(doc:<slug>, chunk_0001, <digest of the chunk>)`,
+  whose statement is `[<title>] <chunk text>`.
+
+All are tagged `document`. Because each chunk owns its own predicate, storing
+the title again goes through normal relation conflict resolution slot by slot:
+an identical digest refreshes, a different one supersedes, and chunks past the
+new end are retired explicitly. The header's digest changes with any edit, so
+its chunk count never goes stale.
+
+## Portability
+
+`ExportAsync` (`Engine/OllMemMemoryEngine.Portability.cs`) reads every node
+of the chosen owners, history and tombstones included, plus the owner links
+between them and their suppressions, into a `Portability/MemoryBundle`.
+`BundleFile` writes it as `{ format, version, payload, signature }`, the
+Ed25519 signature covering the payload's compact JSON (the same serializer
+options on both sides keep those bytes stable).
+
+`ImportAsync` parses the whole bundle before writing anything, then merges by
+id:
+
+| Here | In the bundle | Result |
+|---|---|---|
+| missing | any | created; payload encrypted under this store's key; re-embedded if the dimension differs (or `Reembed`); a tombstone is stored as a tombstone |
+| `Forgotten` | any | left alone (never resurrected) |
+| present | `Forgotten` | erased here: blob deleted, tombstone written |
+| present | present | content kept (it is fixed per id); access stats take the maximum; status, labels and experience fields take the later edit (`max(CreatedAt, RetiredAt, UpdatedAt)`); trust takes the less believed |
+
+Afterwards, any relation that ended up with two current memories in one
+namespace (one written here, one imported) is resolved to the newer, the older
+superseded, as `remember` would have done. Every change is audited, and a dry
+run writes nothing at all, not even audit entries.

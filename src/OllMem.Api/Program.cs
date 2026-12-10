@@ -1,4 +1,6 @@
 using OllMem.Api;
+using OllMem.Api.Admin;
+using OllMem.Api.Mcp;
 using OllMem.Core;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
@@ -7,6 +9,11 @@ using OllMem.Storage.Firestore;
 using OllMem.Storage.Git;
 using OllMem.Storage.Sqlite;
 
+// OllMem HTTP server: the REST API under /v1 (optionally Ed25519-signed), the
+// MCP tools over streamable HTTP at /mcp (access keys + OAuth 2.1, see
+// Mcp/McpEndpoint.cs), the admin panel at /admin (Admin/AdminEndpoints.cs)
+// and the graph visualizer at /graph. docs/developer-guide/remote-access.md
+// describes how each is authenticated.
 var builder = WebApplication.CreateBuilder(args);
 
 // API options (OllMem:RequireSignature, OllMem:MaxClockSkewSeconds).
@@ -46,26 +53,23 @@ builder.Services.AddOllMemMemory(o =>
 
 builder.Services.AddProblemDetails();
 
+// The ollmem_* MCP tools over streamable HTTP at /mcp, with access keys and
+// a built-in OAuth 2.1 sign-in (OllMem:Mcp section, see McpEndpointOptions).
+builder.Services.AddOllMemMcpEndpoint(builder.Configuration, apiOptions.RequireSignature);
+
+// The admin panel at /admin, for a person (OllMem:Admin section, see AdminOptions).
+builder.Services.AddOllMemAdmin(builder.Configuration);
+
 var app = builder.Build();
 
 app.UseMiddleware<SignatureAuthMiddleware>();
+app.MapOllMemMcpEndpoint();
+app.MapOllMemAdmin();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "ollmem-v2" }));
 
 // Browser UI for exploring the memory graph (fetches /v1/graph).
-app.MapGet("/graph", (IWebHostEnvironment env) =>
-{
-    var page = env.WebRootFileProvider.GetFileInfo("graph.html");
-    if (page.Exists)
-        return Results.Stream(page.CreateReadStream(), "text/html; charset=utf-8");
-
-    // Published installs run the dll from an arbitrary working directory, so
-    // the default (cwd-relative) web root misses; the file ships next to the dll.
-    var published = Path.Combine(AppContext.BaseDirectory, "wwwroot", "graph.html");
-    return File.Exists(published)
-        ? Results.File(published, "text/html; charset=utf-8")
-        : Results.NotFound();
-});
+app.MapGet("/graph", (IWebHostEnvironment env) => AdminEndpoints.StaticPage(env, "graph.html"));
 
 // Dev helper: mint an Ed25519 keypair for signing requests (PRD REQ-1.3).
 app.MapPost("/v1/keypair", (ISignatureScheme scheme) =>
@@ -107,6 +111,23 @@ v1.MapPost("/extract", async (ExtractRequest req, HttpContext ctx, IMemoryEngine
     var results = await engine.ExtractAndStoreAsync(ns, req.Transcript, labels, ct);
     var payload = results.Select(RememberResponse.From).ToList();
     return Results.Ok(new { count = payload.Count, memories = payload });
+});
+
+// Store a document as linked chunks under doc:<slug>.
+v1.MapPost("/documents", async (RememberDocumentRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    var strategy = OllMem.Core.Documents.ChunkStrategy.Paragraph;
+    if (!string.IsNullOrWhiteSpace(req.Strategy)
+        && (!Enum.TryParse(req.Strategy, ignoreCase: true, out strategy) || !Enum.IsDefined(strategy)))
+        return Results.BadRequest(new { error = "strategy must be one of: paragraph, sentence, markdown, fixed" });
+
+    var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
+    return await BadInputAs400(async () => DocumentResponse.From(await engine.RememberDocumentAsync(
+        ns, req.Title, req.Text, new OllMem.Core.Documents.DocumentOptions(strategy, req.MaxChunkChars, Extract: req.Extract),
+        labels, ct)));
 });
 
 // Hybrid recall with time-aware reranking (REQ-4.2).
@@ -213,6 +234,14 @@ memory.MapPost("/labels", (Guid id, MemoryActionRequest req, HttpContext ctx, IM
     {
         var node = await engine.RetagAsync(owner, id, req.Tags, req.Add, req.Remove, req.Project, !IsSigned(ctx), ct);
         return node is null ? null : MemoryDto.From(node);
+    }));
+
+// Why a memory was mentioned: the recalls that returned it, with their scores.
+memory.MapPost("/why", (Guid id, WhyRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(new MemoryActionRequest { Owner = req.Owner }, ctx, async owner =>
+    {
+        var why = await engine.WhyAsync(owner, id, req.Query, req.Limit, !IsSigned(ctx), ct);
+        return why is null ? null : WhyResponse.From(why);
     }));
 
 // Topic suppressions for an owner. Signed callers see and change only their own.
@@ -423,6 +452,50 @@ v1.MapGet("/graph", async (
     }
 
     return Results.Ok(GraphResponse.From(memories, links, viewpoint, viewpointOwners));
+});
+
+// Portability: a signed bundle of memory (see BundleFile). A caller verified
+// by signature exports and imports its own owner only.
+v1.MapGet("/export", async (
+    string? owner, bool? linked, HttpContext ctx, IMemoryEngine engine, ISignatureScheme scheme, CancellationToken ct) =>
+{
+    string[]? owners = null;
+    var includeLinked = linked ?? true;
+    if (IsSigned(ctx) || !string.IsNullOrWhiteSpace(owner))
+    {
+        if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+            return Results.BadRequest(new { error });
+        owners = [ns.Owner];
+        includeLinked &= !IsSigned(ctx);
+    }
+
+    var bundle = await engine.ExportAsync(owners, includeLinked, ct);
+    var (json, _) = OllMem.Core.Portability.BundleFile.Write(bundle, scheme);
+    var name = $"ollmem-{(owners is null ? "all" : owners[0])}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.json";
+    ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"{name}\"";
+    return Results.Text(json, "application/json");
+});
+
+v1.MapPost("/import", async (
+    bool? dryRun, bool? asCandidates, bool? reembed, string? expectKey,
+    HttpContext ctx, IMemoryEngine engine, ISignatureScheme scheme, CancellationToken ct) =>
+{
+    using var reader = new StreamReader(ctx.Request.Body);
+    var json = await reader.ReadToEndAsync(ct);
+    try
+    {
+        var (bundle, signer) = OllMem.Core.Portability.BundleFile.Read(json, scheme, expectKey);
+        var restrict = ctx.Items.TryGetValue(SignatureAuthMiddleware.OwnerItemKey, out var v) ? v as string : null;
+        var result = await engine.ImportAsync(
+            bundle,
+            new OllMem.Core.Portability.ImportOptions(dryRun ?? false, asCandidates ?? false, reembed ?? false, restrict),
+            ct);
+        return Results.Ok(new { signedBy = signer, result });
+    }
+    catch (InvalidDataException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
 });
 
 // Cryptographic audit log inspection + integrity check (REQ-3.3).

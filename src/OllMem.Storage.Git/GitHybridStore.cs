@@ -119,6 +119,25 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
         }
     }
 
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListAllAsync(CancellationToken ct = default)
+    {
+        await _ctx.Gate.WaitAsync(ct);
+        try
+        {
+            if (!Directory.Exists(_ctx.NodesDirectory))
+                return [];
+            return Directory
+                .EnumerateFiles(_ctx.NodesDirectory, "*.json", SearchOption.AllDirectories)
+                .Select(ReadNode)
+                .OfType<MemoryNode>()
+                .ToList();
+        }
+        finally
+        {
+            _ctx.Gate.Release();
+        }
+    }
+
     public async ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default)
     {
         await _ctx.Gate.WaitAsync(ct);

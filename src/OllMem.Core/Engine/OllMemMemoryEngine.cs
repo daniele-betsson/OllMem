@@ -126,8 +126,15 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
     }
 
     /// <summary>Where a fact being stored came from, the labels it carries, and the work it records if any.</summary>
+    // Structural memories (a document's header and chunks) are keyed by their
+    // triple alone, like experience records: neighbouring chunks read alike
+    // but must never refresh or supersede each other.
     private sealed record FactOrigin(
-        MemoryProvenance Provenance, MemoryTrust Trust, NormalizedLabels Labels, ExperienceRecord? Experience = null);
+        MemoryProvenance Provenance,
+        MemoryTrust Trust,
+        NormalizedLabels Labels,
+        ExperienceRecord? Experience = null,
+        bool Structural = false);
 
     /// <summary>The outcome, effort and lesson of an experience memory, already validated.</summary>
     private sealed record ExperienceRecord(ExperienceOutcome Outcome, int? Effort, string? Lesson);
@@ -204,7 +211,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         // read alike but are both worth keeping, and a dead end must not
         // retire an ordinary fact (or a success) just by sounding similar. They
         // are keyed by their triple alone.
-        if (superseded is null && origin.Experience is null)
+        if (superseded is null && origin.Experience is null && !origin.Structural)
         {
             var candidates = await _vectors.SearchAsync(ns, embedding, _reconciliation.MaxCandidates, ct);
             if (candidates.Count > 0)
@@ -471,31 +478,28 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         var best = warnings.Concat(ranked).Select(s => s.Similarity).DefaultIfEmpty(0).Max();
         ranked = [.. warnings, .. FlagWeakMatches(ranked, best)];
 
-        foreach (var item in ranked)
+        // Each access entry carries a trace of why the memory came back (the
+        // recall's id, a digest of the query and every score factor), so
+        // WhyAsync can explain a mention later without the log holding the query.
+        var traceId = RecallTrace.NewTraceId();
+        var queryDigest = RecallTrace.DigestQuery(query);
+        for (var i = 0; i < ranked.Count; i++)
         {
-            if (asOf is { } viewpoint)
+            var item = ranked[i];
+            var detail = RecallTrace.FormatDetail(traceId, i + 1, queryDigest, item, asOf);
+
+            // A look into the past must not make a fact look freshly used, so
+            // the decay inputs are left exactly as they were. Filler that came
+            // back only to fill topK is not a use of the memory either;
+            // counting it would let noise earn recency.
+            if (asOf is null && !item.WeakMatch)
             {
-                // A look into the past must not make a fact look freshly used,
-                // so the decay inputs are left exactly as they were.
-                await _audit.AppendAsync(
-                    AuditAction.Access, item.Node.Namespace, item.Node.Id,
-                    $"recalled as of {viewpoint:O}", ct);
-                continue;
+                // Recall counts as access: update stats feeding the decay model.
+                Touch(item.Node);
+                await _vectors.UpsertAsync(item.Node, ct);
             }
 
-            if (item.WeakMatch)
-            {
-                // Filler that came back only to fill topK is not a use of the
-                // memory; counting it would let noise earn recency.
-                await _audit.AppendAsync(
-                    AuditAction.Access, item.Node.Namespace, item.Node.Id, "recalled (weak match)", ct);
-                continue;
-            }
-
-            // Recall counts as access: update stats feeding the decay model.
-            Touch(item.Node);
-            await _vectors.UpsertAsync(item.Node, ct);
-            await _audit.AppendAsync(AuditAction.Access, item.Node.Namespace, item.Node.Id, "recalled", ct);
+            await _audit.AppendAsync(AuditAction.Access, item.Node.Namespace, item.Node.Id, detail, ct);
         }
 
         return ranked;

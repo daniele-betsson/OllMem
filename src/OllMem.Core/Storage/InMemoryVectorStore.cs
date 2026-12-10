@@ -86,6 +86,9 @@ public sealed class InMemoryVectorStore : IVectorStore
     public ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(Namespace ns, CancellationToken ct = default) =>
         ValueTask.FromResult<IReadOnlyList<MemoryNode>>(EnumerateActive(ns).ToList());
 
+    public ValueTask<IReadOnlyList<MemoryNode>> ListAllAsync(CancellationToken ct = default) =>
+        ValueTask.FromResult<IReadOnlyList<MemoryNode>>(_nodes.Values.ToList());
+
     public ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default) =>
         ValueTask.FromResult<IReadOnlyList<MemoryNode>>(
             _nodes.Values.Where(n => n.Status.IsCurrent()).ToList());

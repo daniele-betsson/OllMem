@@ -10,13 +10,17 @@
 #   5. (optional) cloud deployment  — with Firestore persistence the HTTP API
 #                                     can be deployed to Firebase (Cloud Run +
 #                                     Firebase Hosting) so it is reachable from
-#                                     every machine, device and cloud agent
+#                                     every machine, device and cloud agent.
+#                                     It deploys with request signing on and no
+#                                     MCP access keys, so /mcp and /admin stay
+#                                     closed until you add keys (see
+#                                     docs/user-guide/usage.md, remote MCP)
 #
 # It then builds OllMem, writes all configuration (including a freshly
 # generated master encryption key when persistence is on), creates
 # ready-to-run launchers, smoke-tests what it built, and can register the
 # MCP server with Claude Desktop, Claude Code, Cursor, VS Code (GitHub
-# Copilot), the GitHub Copilot CLI/desktop app, and the Gemini CLI.
+# Copilot), the GitHub Copilot CLI/desktop app, the Gemini CLI and Codex.
 #
 # Usage:
 #   ./install.sh                 interactive install (run from the repo root)
@@ -37,6 +41,7 @@
 # ~/.ollmem) and — only if you say yes — your MCP client configs, the agents'
 # hook files (~/.claude/settings.json, ~/.cursor/hooks.json,
 # ~/.copilot/hooks/ollmem.json, ~/.gemini/settings.json; backed up first),
+# Codex's ~/.codex/config.toml (an [mcp_servers.ollmem] table),
 # ~/.local/bin symlinks, and a user-level service definition.
 
 set -euo pipefail
@@ -272,12 +277,41 @@ VSCODE_MCP_CFG="$VSCODE_USER_DIR/mcp.json"
 CURSOR_MCP_CFG="$HOME/.cursor/mcp.json"
 COPILOT_MCP_CFG="$HOME/.copilot/mcp-config.json"
 GEMINI_CFG="$HOME/.gemini/settings.json"
+CODEX_CFG="${CODEX_HOME:-$HOME/.codex}/config.toml"
 
 ADD_MCPSERVERS='.mcpServers.ollmem = {"command":$cmd,"args":[]}'
 ADD_VSCODE='.servers.ollmem = {"type":"stdio","command":$cmd,"args":[]}'
 ADD_COPILOT='.mcpServers.ollmem = {"type":"local","command":$cmd,"args":[],"tools":["*"]}'
 DEL_MCPSERVERS='del(.mcpServers.ollmem)'
 DEL_VSCODE='del(.servers.ollmem)'
+
+# Codex keeps its MCP servers in TOML ([mcp_servers.NAME] tables), which jq
+# can't edit. codex_add CMD appends the table unless one is there already;
+# codex_remove deletes it (and its sub-tables such as [mcp_servers.ollmem.env]).
+# Both keep a .bak of the previous file.
+codex_add() {
+  local cmd=$1 escaped
+  if [ -f "$CODEX_CFG" ] && grep -q '^\[mcp_servers\.ollmem\]' "$CODEX_CFG"; then
+    return 0
+  fi
+  mkdir -p "$(dirname -- "$CODEX_CFG")"
+  [ -f "$CODEX_CFG" ] && cp -- "$CODEX_CFG" "$CODEX_CFG.bak"
+  escaped=$(printf '%s' "$cmd" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  {
+    [ -s "$CODEX_CFG" ] && printf '\n'
+    printf '[mcp_servers.ollmem]\ncommand = "%s"\nargs = []\n' "$escaped"
+  } >> "$CODEX_CFG"
+}
+
+codex_remove() {
+  local tmp
+  [ -f "$CODEX_CFG" ] && grep -q '^\[mcp_servers\.ollmem[].]' "$CODEX_CFG" || return 0
+  tmp=$(mktemp)
+  awk '
+    /^\[/ { skip = ($0 ~ /^\[mcp_servers\.ollmem[].]/) }
+    !skip { print }
+  ' "$CODEX_CFG" > "$tmp" && cp -- "$CODEX_CFG" "$CODEX_CFG.bak" && mv -- "$tmp" "$CODEX_CFG"
+}
 
 # edit_json FILE FILTER [CMD] — apply a jq filter to FILE (creating it when it
 # doesn't exist), keeping a .bak of the previous version. Returns non-zero if
@@ -405,6 +439,7 @@ do_uninstall() {
   if command -v claude >/dev/null 2>&1; then
     claude mcp remove -s user ollmem >/dev/null 2>&1 || true
   fi
+  codex_remove || warn "could not update $CODEX_CFG — remove the [mcp_servers.ollmem] table manually"
 
   # Agent hooks (user-level files) — while the launcher still exists.
   local client
@@ -1302,6 +1337,20 @@ EOF
     register_json_client "Gemini CLI" "$GEMINI_CFG" "$ADD_MCPSERVERS"
   else
     add_manual_hint "Gemini CLI: merge $PREFIX/mcp-config.json into ~/.gemini/settings.json"
+  fi
+
+  # OpenAI Codex CLI
+  if [ -d "$(dirname -- "$CODEX_CFG")" ] || command -v codex >/dev/null 2>&1; then
+    if confirm "Register OllMem with Codex ($CODEX_CFG)?" y; then
+      if codex_add "$MCP_CMD"; then
+        REGISTERED="${REGISTERED}  - Codex ($CODEX_CFG)"$'\n'
+      else
+        warn "could not update $CODEX_CFG"
+        add_manual_hint "Codex: add [mcp_servers.ollmem] with command = \"$MCP_CMD\" to $CODEX_CFG"
+      fi
+    fi
+  else
+    add_manual_hint "Codex: add [mcp_servers.ollmem] with command = \"$MCP_CMD\" to $CODEX_CFG"
   fi
 
   # Agent hooks: briefing at session start, dead-end guard before shell and

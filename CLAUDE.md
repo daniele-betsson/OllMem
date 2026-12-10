@@ -211,6 +211,8 @@ twice is harmless; the second run finds nothing left to promote.
 | `ollmem_retag` | Change tags/project without re-embedding. |
 | `ollmem_suppress` / `ollmem_unsuppress` / `ollmem_suppressions` | Hide a topic from recall and the graph for an owner (and linked owners) until lifted. |
 | `ollmem_extract` | Mine a transcript for facts and store them in bulk. |
+| `ollmem_remember_document` | Store a document as chunks under `doc:<slug>`; re-storing the title updates changed chunks. |
+| `ollmem_why` | Why a memory was recalled: each recall that returned it, with rank and score breakdown. |
 | `ollmem_neighbors` | Traverse the knowledge graph for an entity, optionally filtered by predicate; `asOf` reads the past. |
 | `ollmem_history` | Every version of a relation over time, each with the window it was true for. |
 | `ollmem_consolidate` | Promote a session scope's memories into `agent`/`user` and retire the originals. |
@@ -240,10 +242,16 @@ built — dogfood it. Relevant layout:
   `Engine/OllMemMemoryEngine.cs`, `Engine/NamespaceAffinityScorer.cs`,
   `Retrieval/SoftDecayScorer.cs`, `Security/` (AES-256-GCM, Ed25519,
   hash-chained audit log).
-- `src/OllMem.Mcp/OllMemMemoryTools.cs` — the MCP tool surface. Editing this
-  file changes the `ollmem_*` tools described above; keep this document in sync
-  with it.
-- `src/OllMem.Api/` — ASP.NET Core minimal API with Ed25519 request signing.
+- `src/OllMem.Mcp.Tools/` — the MCP tool surface (`OllMemMemoryTools` and its
+  partial files), shared by the stdio server `src/OllMem.Mcp/` and the HTTP
+  endpoint. Editing it changes the `ollmem_*` tools described above; keep this
+  document in sync with it.
+- `src/OllMem.Mcp/` — the stdio server plus the person-facing commands
+  (`trust`, `export`, `import`, `migrate`, `keygen`, `hook`, `install-hooks`).
+- `src/OllMem.Api/` — ASP.NET Core minimal API with Ed25519 request signing,
+  the remote MCP endpoint `/mcp` with access keys and built-in OAuth 2.1
+  (`Mcp/`), and the admin panel `/admin` (`Admin/`, `wwwroot/admin.html`).
+- `bench/` — benchmark harness driving `ollmem-mcp` over JSON-RPC.
 - `src/OllMem.Models.Ollama/` — local Ollama backend for embeddings + LLM fact
   extraction, with deterministic in-process fallbacks so everything builds and
   tests fully offline.

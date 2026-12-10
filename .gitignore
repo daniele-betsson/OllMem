@@ -29,3 +29,7 @@ data/
 *.db
 *.db-wal
 *.db-shm
+.env
+
+# Benchmark output
+bench/results/

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The ollmem_* MCP tools, shared by the stdio server (OllMem.Mcp) and the
+       HTTP endpoint /mcp in OllMem.Api. -->
+  <ItemGroup>
+    <ProjectReference Include="..\OllMem.Core\OllMem.Core.csproj" />
+    <ProjectReference Include="..\OllMem.Models.Ollama\OllMem.Models.Ollama.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

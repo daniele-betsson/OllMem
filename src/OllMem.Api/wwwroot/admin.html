@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OllMem — Admin</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --raised: #1c222b; --border: #2b3240;
+    --text: #dfe5ec; --muted: #8b96a5; --accent: #4fa3ff;
+    --danger: #f47067; --ok: #3fb950; --warn: #d29922;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f6f7f9; --panel: #ffffff; --raised: #f0f2f5; --border: #d7dce3;
+            --text: #1d232b; --muted: #5f6b7a; --accent: #0b63ce; --danger: #c93c37; --ok: #1a7f37; --warn: #9a6700; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 18px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; white-space: nowrap; }
+  nav { display: flex; gap: 2px; flex-wrap: wrap; }
+  nav button { background: none; border: 0; color: var(--muted); padding: 6px 10px; border-radius: 6px; font: inherit; cursor: pointer; }
+  nav button.on { color: var(--text); background: var(--raised); }
+  nav .count { font-size: 11px; background: var(--warn); color: #000; border-radius: 9px; padding: 0 6px; margin-left: 4px; }
+  #status { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  #status a { color: var(--accent); }
+  main { flex: 1; overflow: hidden; display: flex; }
+  section { display: none; flex: 1; overflow: auto; padding: 16px; }
+  section.on { display: block; }
+  section.split.on { display: flex; gap: 16px; padding: 0; }
+  .list { flex: 1; overflow: auto; padding: 16px; min-width: 0; }
+  aside { width: min(420px, 45%); flex: none; overflow: auto; border-left: 1px solid var(--border); background: var(--panel); padding: 16px; }
+  aside:empty::before { content: "Select a memory to see its history, why it was recalled and what you can do with it."; color: var(--muted); }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  input, select, textarea { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font: inherit; }
+  input[type=search] { min-width: 220px; }
+  button.btn { background: var(--raised); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 11px; font: inherit; cursor: pointer; }
+  button.btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity: .5; cursor: default; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; color: var(--muted); font-weight: 500; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg); }
+  td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td, tr.row.sel td { background: var(--raised); }
+  .stmt { max-width: 640px; overflow-wrap: anywhere; white-space: pre-line; }
+  @media (max-width: 760px) { section.split.on { flex-direction: column; } aside { width: auto; border-left: 0; border-top: 1px solid var(--border); } }
+  .muted { color: var(--muted); }
+  .small { font-size: 12px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  .pill { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 9px; border: 1px solid var(--border); color: var(--muted); white-space: nowrap; margin: 0 4px 2px 0; }
+  .pill.Active { color: var(--ok); border-color: var(--ok); }
+  .pill.Deprioritised, .pill.Candidate { color: var(--warn); border-color: var(--warn); }
+  .pill.Forgotten, .pill.Rejected { color: var(--danger); border-color: var(--danger); }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 4px 10px; font-size: 13px; margin: 10px 0; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+  h2 { font-size: 15px; margin: 0 0 10px; } h3 { font-size: 13px; margin: 16px 0 6px; color: var(--muted); font-weight: 600; }
+  .ok { color: var(--ok); } .bad { color: var(--danger); }
+  .score { display: grid; grid-template-columns: repeat(4, auto); gap: 2px 12px; font-size: 12px; }
+  #login { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; }
+  #login.on { display: flex; }
+  #login .card { width: 360px; }
+  #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--raised); border: 1px solid var(--border); padding: 8px 14px; border-radius: 8px; display: none; }
+  .pager { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OllMem admin</h1>
+  <nav id="tabs">
+    <button data-tab="memories" class="on">Memories</button>
+    <button data-tab="candidates">Candidates<span id="candCount" class="count" hidden></span></button>
+    <button data-tab="owners">Owners &amp; links</button>
+    <button data-tab="suppressions">Suppressions</button>
+    <button data-tab="audit">Audit</button>
+    <button data-tab="backup">Backup</button>
+  </nav>
+  <div id="status"><a href="/graph">Graph</a></div>
+</header>
+
+<main>
+  <section id="memories" class="split on">
+    <div class="list">
+      <div class="bar">
+        <select id="fOwner"><option value="">All owners</option></select>
+        <select id="fNs"><option value="">All namespaces</option></select>
+        <select id="fStatus">
+          <option value="current">Current</option><option value="">Any status</option>
+          <option>Active</option><option>Deprioritised</option><option>Archived</option>
+          <option>Superseded</option><option>Consolidated</option><option>Forgotten</option>
+        </select>
+        <select id="fTrust"><option value="">Any trust</option><option>Accepted</option><option>Candidate</option><option>Rejected</option></select>
+        <input id="fProject" placeholder="Project" size="10">
+        <input id="fQuery" type="search" placeholder="Search text, tags or id">
+      </div>
+      <div id="memTable"></div>
+      <div class="pager"><button class="btn" id="prev">Previous</button><span id="pageInfo" class="muted small"></span><button class="btn" id="next">Next</button></div>
+    </div>
+    <aside id="detail"></aside>
+  </section>
+
+  <section id="candidates">
+    <h2>Candidates awaiting a person</h2>
+    <p class="muted">Facts extracted or consolidated by a model start as candidates and rank lower until you confirm them. Agents can't confirm or reject; only this panel and <span class="mono">ollmem-mcp trust</span> can.</p>
+    <div id="candTable"></div>
+  </section>
+
+  <section id="owners">
+    <h2>Owners</h2>
+    <div id="ownerCards" class="grid"></div>
+    <h2 style="margin-top:20px">Owner links</h2>
+    <p class="muted">Linked owners are one person on several machines: recall reads across them. Links are symmetric and transitive.</p>
+    <div class="bar"><input id="linkA" placeholder="Owner"><input id="linkB" placeholder="Other owner"><button class="btn primary" id="linkBtn">Link</button></div>
+    <div id="linkTable"></div>
+  </section>
+
+  <section id="suppressions">
+    <h2>Topic suppressions</h2>
+    <p class="muted">A suppressed topic is kept out of recall and the graph for that owner and the owners linked to it, until lifted.</p>
+    <div class="bar"><select id="supOwner"></select><input id="supTopic" placeholder="Topic"><input id="supReason" placeholder="Reason (optional)"><button class="btn primary" id="supBtn">Suppress</button></div>
+    <div id="supTable"></div>
+  </section>
+
+  <section id="audit">
+    <h2>Audit log</h2>
+    <div class="bar">
+      <select id="auditOwner"><option value="">All owners</option></select>
+      <input id="auditNode" placeholder="Memory id" size="36">
+      <button class="btn" id="auditBtn">Verify and load</button>
+      <span id="chain"></span>
+    </div>
+    <p class="muted small">Every entry chains to the previous one by hash; verification recomputes the whole chain. Entries never hold memory text, only digests.</p>
+    <div id="auditTable"></div>
+  </section>
+
+  <section id="backup">
+    <h2>Export</h2>
+    <p class="muted">A signed bundle of memories (history and erasures included), owner links and suppressions. It holds memory text in plaintext: keep it private.</p>
+    <div class="bar"><select id="expOwner"><option value="">Whole store</option></select><button class="btn primary" id="expBtn">Download bundle</button></div>
+    <h2 style="margin-top:24px">Import</h2>
+    <p class="muted">Merges by memory id: a memory forgotten here never comes back, trust is never raised, and the later edit wins. A preview runs first.</p>
+    <div class="bar"><input type="file" id="impFile" accept="application/json,.json"><label><input type="checkbox" id="impCand"> Import as candidates</label></div>
+    <div class="bar"><button class="btn" id="impPreview" disabled>Preview</button><button class="btn primary" id="impApply" disabled>Import</button></div>
+    <pre id="impResult" class="mono"></pre>
+  </section>
+</main>
+
+<div id="login"><div class="card">
+  <h2>Admin key</h2>
+  <p class="muted">This server asks for its admin key (OllMem:Admin). It is kept for this browser tab only.</p>
+  <form id="loginForm"><input id="loginKey" type="password" style="width:100%" autofocus><p id="loginErr" class="bad small"></p>
+  <button class="btn primary">Unlock</button></form>
+</div></div>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const when = (t) => t ? new Date(t).toLocaleString() : "";
+const times = (n) => n === 0 ? "never" : n === 1 ? "once" : `${n} times`;
+const pill = (v, cls) => v ? `<span class="pill ${esc(cls ?? v)}">${esc(v)}</span>` : "";
+let adminKey = sessionStorage.getItem("ollmem-admin") || "local";
+let overview = null, page = 0, selected = null;
+const PAGE = 50;
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = "none", 3500); }
+
+async function api(path, opts = {}) {
+  const res = await fetch("/admin/api" + path, {
+    ...opts, headers: { "X-OllMem-Admin": adminKey, ...(opts.body && typeof opts.body === "string" && !opts.raw ? { "Content-Type": "application/json" } : {}), ...(opts.headers || {}) },
+  });
+  if (res.status === 401) {
+    const info = await res.json().catch(() => ({}));
+    if (info.keyRequired) { showLogin(adminKey !== "local" ? "That key was refused." : ""); throw new Error("locked"); }
+  }
+  if (res.status === 403) { const e = await res.json(); document.body.innerHTML = `<p style="padding:2rem">${esc(e.error)}</p>`; throw new Error("forbidden"); }
+  if (!res.ok) { const e = await res.json().catch(() => ({ error: res.statusText })); throw new Error(e.error || res.statusText); }
+  return opts.text ? res.text() : res.json();
+}
+const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body ?? {}) });
+
+function showLogin(err) { $("loginErr").textContent = err || ""; $("login").classList.add("on"); $("loginKey").focus(); }
+$("loginForm").onsubmit = (e) => { e.preventDefault(); adminKey = $("loginKey").value; sessionStorage.setItem("ollmem-admin", adminKey); $("login").classList.remove("on"); boot(); };
+
+// ---- Tabs ------------------------------------------------------------------
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("main > section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+  ({ candidates: loadCandidates, owners: renderOwners, suppressions: loadSuppressions, audit: loadAudit })[b.dataset.tab]?.();
+});
+
+// ---- Overview and filters --------------------------------------------------
+async function loadOverview() {
+  overview = await api("/overview");
+  const owners = overview.owners.map(o => o.owner);
+  for (const [id, first] of [["fOwner", "All owners"], ["auditOwner", "All owners"], ["expOwner", "Whole store"], ["supOwner", null]]) {
+    const sel = $(id), keep = sel.value;
+    sel.innerHTML = (first ? `<option value="">${first}</option>` : "") + owners.map(o => `<option>${esc(o)}</option>`).join("");
+    if (owners.includes(keep)) sel.value = keep;
+  }
+  const cands = overview.owners.reduce((n, o) => n + o.candidates, 0);
+  $("candCount").hidden = cands === 0; $("candCount").textContent = cands;
+  fillNamespaces();
+  $("status").innerHTML = `${overview.owners.length} owners · ${overview.owners.reduce((n, o) => n + o.current, 0)} current memories · <a href="/graph">Graph</a>`;
+}
+
+function fillNamespaces() {
+  const o = overview?.owners.find(x => x.owner === $("fOwner").value);
+  $("fNs").innerHTML = `<option value="">All namespaces</option>` + (o ? o.namespaces.map(n => `<option value="${esc(n.scope + "/" + n.scopeId)}">${esc(n.scope)}/${esc(n.scopeId)} (${n.current})</option>`).join("") : "");
+  $("fNs").disabled = !o;
+}
+
+let debounce;
+for (const id of ["fOwner", "fNs", "fStatus", "fTrust"]) $(id).onchange = () => { if (id === "fOwner") fillNamespaces(); page = 0; loadMemories(); };
+for (const id of ["fProject", "fQuery"]) $(id).oninput = () => { clearTimeout(debounce); debounce = setTimeout(() => { page = 0; loadMemories(); }, 250); };
+$("prev").onclick = () => { if (page > 0) { page--; loadMemories(); } };
+$("next").onclick = () => { page++; loadMemories(); };
+
+// ---- Memories --------------------------------------------------------------
+async function loadMemories() {
+  const [scope, scopeId] = ($("fNs").value || "/").split("/");
+  const q = new URLSearchParams({ owner: $("fOwner").value, scope, scopeId, status: $("fStatus").value, trust: $("fTrust").value, project: $("fProject").value, q: $("fQuery").value, offset: page * PAGE, limit: PAGE });
+  const data = await api("/memories?" + q);
+  $("memTable").innerHTML = memoryTable(data.memories, true);
+  $("pageInfo").textContent = data.total === 0 ? "No memories match." : `${data.offset + 1}–${data.offset + data.memories.length} of ${data.total}`;
+  $("prev").disabled = page === 0; $("next").disabled = data.offset + data.memories.length >= data.total;
+  bindRows($("memTable"));
+}
+
+function memoryTable(list, withOwner) {
+  if (!list.length) return `<p class="muted">Nothing here.</p>`;
+  return `<table><tr><th>Statement</th>${withOwner ? "<th>Namespace</th>" : ""}<th>State</th><th>Written</th></tr>` + list.map(m => `
+    <tr class="row${m.id === selected ? " sel" : ""}" data-id="${m.id}">
+      <td class="stmt">${m.status === "Forgotten" ? '<span class="muted">(erased)</span>' : esc(m.statement)}
+        <div class="small muted">${esc(m.subject)} · ${esc(m.predicate)}${m.project ? " · " + esc(m.project) : ""}${m.tags.length ? " · #" + m.tags.map(esc).join(" #") : ""}</div></td>
+      ${withOwner ? `<td class="small">${esc(m.owner)}<div class="muted">${esc(m.scope)}/${esc(m.scopeId)}</div></td>` : ""}
+      <td>${pill(m.status)}${m.trust !== "Accepted" ? pill(m.trust) : ""}${m.outcome ? pill(m.outcome, "") : ""}</td>
+      <td class="small muted">${when(m.createdAt)}</td>
+    </tr>`).join("") + `</table>`;
+}
+
+function bindRows(container) {
+  container.querySelectorAll("tr.row").forEach(r => r.onclick = () => {
+    selected = r.dataset.id;
+    container.querySelectorAll("tr.row").forEach(x => x.classList.toggle("sel", x === r));
+    if (!$("memories").classList.contains("on")) $("tabs").querySelector('[data-tab="memories"]').click();
+    showDetail(selected);
+  });
+}
+
+async function showDetail(id) {
+  const d = await api(`/memories/${id}`);
+  const m = d.memory;
+  const can = (s) => ({ current: ["Active", "Deprioritised"].includes(m.status), archived: m.status === "Archived", gone: m.status === "Forgotten" })[s];
+  $("detail").innerHTML = `
+    <h2>${m.status === "Forgotten" ? '<span class="muted">Erased memory</span>' : esc(m.statement)}</h2>
+    <div>${pill(m.status)}${pill(m.trust)}${pill(m.provenance, "")}${m.outcome ? pill(m.outcome, "") : ""}</div>
+    <dl class="kv">
+      <dt>Id</dt><dd class="mono">${m.id}</dd>
+      <dt>Namespace</dt><dd>${esc(m.owner)} / ${esc(m.scope)} / ${esc(m.scopeId)}</dd>
+      <dt>Relation</dt><dd>${esc(m.subject)} · <b>${esc(m.predicate)}</b> · ${esc(m.object)}</dd>
+      ${m.project ? `<dt>Project</dt><dd>${esc(m.project)}</dd>` : ""}
+      ${m.tags.length ? `<dt>Tags</dt><dd>${m.tags.map(esc).join(", ")}</dd>` : ""}
+      ${m.lesson ? `<dt>Lesson</dt><dd>${esc(m.lesson)}</dd>` : ""}
+      ${m.effort ? `<dt>Effort</dt><dd>${m.effort} / 5</dd>` : ""}
+      ${m.statusReason ? `<dt>Reason</dt><dd>${esc(m.statusReason)}</dd>` : ""}
+      ${m.reinstateHints.length ? `<dt>Hints</dt><dd>${m.reinstateHints.map(esc).join(", ")}</dd>` : ""}
+      <dt>Valid</dt><dd>${when(d.validFrom)} → ${d.validTo ? when(d.validTo) : "now"}</dd>
+      <dt>Recalled</dt><dd>${times(m.accessCount)}${m.accessCount ? ", last " + when(m.lastAccessedAt) : ""}</dd>
+    </dl>
+    <div class="actions">
+      ${can("current") ? `<button class="btn" data-act="deprioritise">Deprioritise</button><button class="btn" data-act="archive">Archive</button>` : ""}
+      ${["Deprioritised", "Archived"].includes(m.status) && m.trust !== "Rejected" ? `<button class="btn" data-act="reinstate">Reinstate</button>` : ""}
+      ${m.trust === "Candidate" ? `<button class="btn primary" data-act="confirm">Confirm</button>` : ""}
+      ${m.trust !== "Rejected" && !can("gone") ? `<button class="btn danger" data-act="reject">Reject</button>` : ""}
+      ${m.trust === "Rejected" ? `<button class="btn" data-act="restore">Restore</button>` : ""}
+      ${!can("gone") ? `<button class="btn danger" data-act="forget">Forget…</button>` : ""}
+    </div>
+    ${d.successor ? `<h3>Replaced by</h3>${memoryTable([d.successor])}` : ""}
+    ${d.predecessors.length ? `<h3>Replaced</h3>${memoryTable(d.predecessors)}` : ""}
+    <h3>Why it was recalled</h3><div id="why" class="small muted">Loading…</div>
+    <h3>Audit trail</h3><div id="trail" class="small muted">Loading…</div>`;
+  $("detail").querySelectorAll("[data-act]").forEach(b => b.onclick = () => act(m, b.dataset.act));
+  bindRows($("detail"));
+
+  const why = await post(`/memories/${id}/why`, {});
+  $("why").innerHTML = !why.recalls.length
+    ? (why.timesRecalled ? `Recalled ${times(why.timesRecalled)} before score traces were kept.` : "Never recalled.")
+    : `Returned by ${why.timesRecalled} recall${why.timesRecalled === 1 ? "" : "s"}. Latest:` + why.recalls.slice(0, 6).map(t => `
+      <div class="card" style="margin:6px 0;padding:8px">
+        <div>${when(t.at)} · rank ${t.rank} · <span class="mono">${esc(t.queryDigest)}</span> ${t.weakMatch ? pill("weak", "") : ""}${t.lexicalMatch ? pill("exact words", "") : ""}${t.deadEndWarning ? pill("dead end", "Rejected") : ""}${t.asOf ? pill("as of " + when(t.asOf), "") : ""}</div>
+        <div class="score"><span>similarity ${t.similarity.toFixed(3)}</span><span>decay ${t.decayWeight.toFixed(2)}</span><span>namespace ${t.namespaceAffinity.toFixed(2)}</span><span>lexical ${t.lexicalWeight.toFixed(2)}</span>
+        <span>lifecycle ${t.lifecycleWeight.toFixed(2)}</span><span>trust ${t.trustWeight.toFixed(2)}</span><span>experience ${t.experienceWeight.toFixed(2)}</span><b>final ${t.finalScore.toFixed(3)}</b></div>
+      </div>`).join("");
+
+  const trail = await api(`/audit?nodeId=${id}&limit=40`);
+  $("trail").innerHTML = trail.entries.length ? `<table>${trail.entries.map(e => `<tr><td class="muted">${when(e.timestamp)}</td><td>${esc(e.action)}</td><td class="mono">${esc(e.detail)}</td></tr>`).join("")}</table>` : "No entries.";
+}
+
+async function act(m, action) {
+  const body = {};
+  if (action === "deprioritise") { body.reason = prompt("Why should it stop surfacing?"); if (!body.reason) return; const h = prompt("Words that should bring it back (comma-separated, optional)"); body.reinstateHints = h ? h.split(",").map(s => s.trim()).filter(Boolean) : null; }
+  if (action === "archive") { body.reason = prompt("Why is it out of date? (optional)") ?? undefined; }
+  if (action === "reject") { body.reason = prompt("Why is it wrong?"); if (!body.reason) return; }
+  if (action === "forget") {
+    const preview = await post(`/memories/${m.id}/forget`, { includeHistory: true });
+    const n = preview.memories.length;
+    if (!confirm(`Erase ${n} memor${n === 1 ? "y" : "ies"} (this one${n > 1 ? " and the versions it replaced" : ""})? The text is deleted for good; only a tombstone stays.`)) return;
+    body.confirm = true; body.includeHistory = true; body.reason = prompt("Reason (optional)") ?? undefined;
+  }
+  try { await post(`/memories/${m.id}/${action}`, body); toast(`${action} done`); }
+  catch (e) { toast(e.message); return; }
+  await Promise.all([loadOverview(), loadMemories()]);
+  showDetail(m.id);
+}
+
+// ---- Candidates ------------------------------------------------------------
+async function loadCandidates() {
+  const data = await api("/memories?" + new URLSearchParams({ trust: "Candidate", status: "current", limit: 500 }));
+  $("candTable").innerHTML = !data.memories.length ? `<p class="muted">No candidates are waiting.</p>` :
+    `<table><tr><th>Statement</th><th>Namespace</th><th>From</th><th></th></tr>` + data.memories.map(m => `
+      <tr><td class="stmt">${esc(m.statement)}<div class="small muted">${esc(m.subject)} · ${esc(m.predicate)} · ${esc(m.object)}</div></td>
+      <td class="small">${esc(m.owner)}<div class="muted">${esc(m.scope)}/${esc(m.scopeId)}</div></td>
+      <td class="small muted">${esc(m.provenance)}<br>${when(m.createdAt)}</td>
+      <td style="white-space:nowrap"><button class="btn primary" data-id="${m.id}" data-act="confirm">Confirm</button> <button class="btn danger" data-id="${m.id}" data-act="reject">Reject</button></td></tr>`).join("") + `</table>`;
+  $("candTable").querySelectorAll("button").forEach(b => b.onclick = async () => {
+    const body = b.dataset.act === "reject" ? { reason: prompt("Why is it wrong?") } : {};
+    if (b.dataset.act === "reject" && !body.reason) return;
+    try { await post(`/memories/${b.dataset.id}/${b.dataset.act}`, body); b.closest("tr").remove(); loadOverview(); }
+    catch (e) { toast(e.message); }
+  });
+}
+
+// ---- Owners and links ------------------------------------------------------
+function renderOwners() {
+  $("ownerCards").innerHTML = overview.owners.map(o => `
+    <div class="card"><b>${esc(o.owner)}</b><div class="small muted">${o.current} current of ${o.total} · ${o.candidates} candidates · last write ${when(o.lastWriteAt)}</div>
+    <div class="small" style="margin-top:6px">${o.namespaces.map(n => `${esc(n.scope)}/${esc(n.scopeId)} <span class="muted">${n.current}</span>`).join("<br>")}</div></div>`).join("") || `<p class="muted">The store is empty.</p>`;
+  $("linkTable").innerHTML = overview.links.length
+    ? `<table><tr><th>Owner</th><th>Linked to</th><th></th></tr>${overview.links.map(l => `<tr><td>${esc(l.ownerA)}</td><td>${esc(l.ownerB)}</td><td><button class="btn danger" data-a="${esc(l.ownerA)}" data-b="${esc(l.ownerB)}">Unlink</button></td></tr>`).join("")}</table>`
+    : `<p class="muted">No links.</p>`;
+  $("linkTable").querySelectorAll("button").forEach(b => b.onclick = () => link(b.dataset.a, b.dataset.b, true));
+}
+async function link(a, b, unlink) {
+  if (!a || !b) return;
+  if (unlink && !confirm(`Unlink ${a} and ${b}? Recall will stop reading across them.`)) return;
+  try { await post("/links", { ownerA: a, ownerB: b, unlink }); await loadOverview(); renderOwners(); toast(unlink ? "Unlinked" : "Linked"); }
+  catch (e) { toast(e.message); }
+}
+$("linkBtn").onclick = () => link($("linkA").value.trim(), $("linkB").value.trim(), false);
+
+// ---- Suppressions ----------------------------------------------------------
+async function loadSuppressions() {
+  const owner = $("supOwner").value;
+  if (!owner) { $("supTable").innerHTML = `<p class="muted">The store is empty.</p>`; return; }
+  const data = await api("/suppressions?owner=" + encodeURIComponent(owner));
+  $("supTable").innerHTML = data.suppressions.length
+    ? `<table><tr><th>Topic</th><th>Reason</th><th>Since</th><th></th></tr>${data.suppressions.map(s => `<tr><td>${esc(s.topic)}</td><td class="muted">${esc(s.reason)}</td><td class="small muted">${when(s.createdAt)}</td><td><button class="btn" data-topic="${esc(s.topic)}">Lift</button></td></tr>`).join("")}</table>`
+    : `<p class="muted">No suppressions for ${esc(owner)}.</p>`;
+  $("supTable").querySelectorAll("button").forEach(b => b.onclick = async () => { await post("/suppressions", { owner, topic: b.dataset.topic, remove: true }); loadSuppressions(); });
+}
+$("supOwner").onchange = loadSuppressions;
+$("supBtn").onclick = async () => {
+  try { await post("/suppressions", { owner: $("supOwner").value, topic: $("supTopic").value, reason: $("supReason").value || null }); $("supTopic").value = ""; loadSuppressions(); }
+  catch (e) { toast(e.message); }
+};
+
+// ---- Audit -----------------------------------------------------------------
+async function loadAudit() {
+  $("chain").textContent = "Verifying…"; $("chain").className = "muted";
+  const q = new URLSearchParams({ owner: $("auditOwner").value, limit: 300 });
+  if ($("auditNode").value.trim()) q.set("nodeId", $("auditNode").value.trim());
+  const data = await api("/audit?" + q);
+  $("chain").textContent = data.chainIntact ? "✓ Chain intact" : "✗ Chain broken: the log was altered";
+  $("chain").className = data.chainIntact ? "ok" : "bad";
+  $("auditTable").innerHTML = `<p class="small muted">${data.entries.length} of ${data.total} entries, newest first.</p><table><tr><th>#</th><th>When</th><th>Action</th><th>Namespace</th><th>Memory</th><th>Detail</th></tr>` +
+    data.entries.map(e => `<tr><td class="muted">${e.sequence}</td><td class="small">${when(e.timestamp)}</td><td>${esc(e.action)}</td><td class="small">${esc(e.namespaceKey)}</td>
+    <td class="mono">${e.nodeId === "00000000-0000-0000-0000-000000000000" ? "" : `<a href="#" data-id="${e.nodeId}">${e.nodeId.slice(0, 8)}</a>`}</td><td class="mono">${esc(e.detail)}</td></tr>`).join("") + `</table>`;
+  $("auditTable").querySelectorAll("a[data-id]").forEach(a => a.onclick = (ev) => { ev.preventDefault(); selected = a.dataset.id; $("tabs").querySelector('[data-tab="memories"]').click(); showDetail(selected); });
+}
+$("auditBtn").onclick = loadAudit;
+$("auditOwner").onchange = loadAudit;
+
+// ---- Backup ----------------------------------------------------------------
+$("expBtn").onclick = async () => {
+  const owner = $("expOwner").value;
+  const res = await fetch("/admin/api/export?owner=" + encodeURIComponent(owner), { headers: { "X-OllMem-Admin": adminKey } });
+  if (!res.ok) { toast("Export failed"); return; }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "")?.[1] || "ollmem-bundle.json";
+  const url = URL.createObjectURL(await res.blob());
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  URL.revokeObjectURL(url);
+};
+$("impFile").onchange = () => { $("impPreview").disabled = !$("impFile").files.length; $("impApply").disabled = true; $("impResult").textContent = ""; };
+async function runImport(dry) {
+  const text = await $("impFile").files[0].text();
+  try {
+    const r = await api(`/import?dryRun=${dry}&asCandidates=${$("impCand").checked}`, { method: "POST", body: text, raw: true, headers: { "Content-Type": "application/json" } });
+    const x = r.result;
+    $("impResult").textContent = `${dry ? "Preview" : "Imported"} — bundle of ${r.memories} memories signed by ${r.signedBy}\n` +
+      `new ${x.created} · updated ${x.updated} · unchanged ${x.unchanged} · erased ${x.erased} · kept forgotten ${x.skippedForgotten}\n` +
+      `re-embedded ${x.reembedded} · superseded ${x.superseded} · owner links ${x.ownerLinksAdded} · suppressions ${x.suppressionsAdded}`;
+    $("impApply").disabled = !dry;
+    if (!dry) { loadOverview(); loadMemories(); }
+  } catch (e) { $("impResult").textContent = e.message; }
+}
+$("impPreview").onclick = () => runImport(true);
+$("impApply").onclick = () => { if (confirm("Import this bundle into the store?")) runImport(false); };
+
+async function boot() {
+  try { await loadOverview(); await loadMemories(); } catch (e) { if (!["locked", "forbidden"].includes(e.message)) toast(e.message); }
+}
+boot();
+</script>
+</body>
+</html>

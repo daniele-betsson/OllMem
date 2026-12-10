@@ -473,3 +473,51 @@ public sealed record GraphResponse(
         return NamespaceAffinityScorer.Score(from, candidate, linkedOwners);
     }
 }
+
+/// <summary>Why a memory was mentioned. A POST so the query stays out of URLs and logs.</summary>
+public sealed record WhyRequest
+{
+    public string Owner { get; init; } = "";
+    public string? Query { get; init; }
+    public int Limit { get; init; } = 10;
+}
+
+public sealed record WhyResponse(
+    MemoryDto Memory,
+    NamespaceDto Namespace,
+    int TimesRecalled,
+    string? QueryDigest,
+    IReadOnlyList<RecallTrace> Recalls)
+{
+    public static WhyResponse From(RecallExplanation e) =>
+        new(MemoryDto.From(e.Node), NamespaceDto.From(e.Node.Namespace), e.TimesRecalled, e.QueryDigest, e.Traces);
+}
+
+/// <summary>Store a document as linked chunks.</summary>
+public sealed record RememberDocumentRequest : ScopedRequest
+{
+    public string Title { get; init; } = "";
+    public string Text { get; init; } = "";
+
+    /// <summary>paragraph (default), sentence, markdown or fixed.</summary>
+    public string? Strategy { get; init; }
+    public int MaxChunkChars { get; init; } = 1200;
+    public bool Extract { get; init; }
+    public string? Project { get; init; }
+    public IReadOnlyList<string>? Tags { get; init; }
+}
+
+public sealed record DocumentResponse(
+    string Subject,
+    RememberResponse Header,
+    IReadOnlyList<RememberResponse> Chunks,
+    int RetiredChunks,
+    IReadOnlyList<RememberResponse> Extracted)
+{
+    public static DocumentResponse From(DocumentResult r) => new(
+        r.Subject,
+        RememberResponse.From(r.Header),
+        r.Chunks.Select(RememberResponse.From).ToList(),
+        r.RetiredChunks,
+        r.Extracted.Select(RememberResponse.From).ToList());
+}

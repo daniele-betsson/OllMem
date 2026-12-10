@@ -1,0 +1,38 @@
+# Self-host OllMem in a container: REST API, remote MCP endpoint at /mcp and
+# the admin panel at /admin, with SQLite on a named volume.
+#
+#   cp .env.example .env    # then fill in the key and an access key hash
+#   docker compose up -d
+#
+# Models: OllMem talks to an Ollama server for embeddings and fact extraction.
+# OLLAMA_ENDPOINT defaults to one running on the host; without one it falls
+# back to its offline components.
+services:
+  ollmem:
+    image: ghcr.io/jonathansant/ollmem:latest
+    build: .
+    ports:
+      - "${OLLMEM_PORT:-8080}:8080"
+    volumes:
+      - ollmem-data:/data
+    environment:
+      OllMem__Sqlite__Path: /data/ollmem.db
+      OllMem__MasterKeyBase64: ${OLLMEM_MASTER_KEY_BASE64:?set OLLMEM_MASTER_KEY_BASE64 (openssl rand -base64 32)}
+      OllMem__Ollama__Endpoint: ${OLLAMA_ENDPOINT:-http://host.docker.internal:11434}
+      # Remote MCP: clients send this key (or sign in with it over OAuth).
+      OllMem__Mcp__AccessKeys__0__Name: ${OLLMEM_MCP_KEY_NAME:-default}
+      OllMem__Mcp__AccessKeys__0__KeySha256: ${OLLMEM_MCP_KEY_SHA256:?set OLLMEM_MCP_KEY_SHA256 (printf %s "$KEY" | shasum -a 256)}
+      OllMem__Mcp__AccessKeys__0__Owners__0: ${OLLMEM_OWNER:?set OLLMEM_OWNER}
+      OllMem__Mcp__PublicBaseUrl: ${OLLMEM_PUBLIC_URL:-}
+      # The admin panel only answers localhost unless it has a key; inside a
+      # container every request comes from outside, so give it one.
+      OllMem__Admin__KeySha256: ${OLLMEM_ADMIN_KEY_SHA256:-}
+      # /v1 is open unless requests are Ed25519-signed; turn this on for any
+      # server others can reach.
+      OllMem__RequireSignature: ${OLLMEM_REQUIRE_SIGNATURE:-true}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  ollmem-data:

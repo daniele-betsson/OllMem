@@ -12,7 +12,8 @@ There are two programs you can run, and each reads settings its own way:
   variables. In environment variables, `:` becomes `__` (double underscore):
   the setting `OllMem:Sqlite:Path` becomes the variable `OllMem__Sqlite__Path`.
 - **The MCP server** (`src/OllMem.Mcp`) reads plain environment variables like
-  `OLLMEM_SQLITE_PATH`.
+  `OLLMEM_SQLITE_PATH`. So do its other commands (`trust`, `export`, `import`,
+  `migrate`, `hook`), which is how they open the same store.
 
 The tables below always show both names.
 
@@ -244,6 +245,10 @@ The verified public key **overrides** any `owner` in the request body, so a
 notebook can only ever be written by the key that owns it. Need a keypair to
 play with? `POST /v1/keypair` mints one.
 
+Signing covers `/v1` only. `/mcp` and `/admin` have their own keys (next
+sections), and turning `RequireSignature` on closes `/mcp` entirely until an
+MCP access key is configured.
+
 ---
 
 ## How picky is it about duplicates?
@@ -325,6 +330,53 @@ session-end hook uses the full configuration, so its extraction uses your
 Ollama model and its writes are pushed.
 
 ---
+
+## Remote MCP and the admin panel
+
+| Setting | Default | What it does |
+|---|---|---|
+| `OllMem:Mcp:Enabled` | `true` | Serve the MCP tools at `/mcp` |
+| `OllMem:Mcp:AccessKeys` | none | `[{ "Name", "KeySha256" (or "Key"), "Owners": [...] }]`; with any configured, `/mcp` needs a bearer token |
+| `OllMem:Mcp:PublicBaseUrl` | from the request | The URL clients reach the server at, for OAuth metadata |
+| `OllMem:Mcp:OAuth:Enabled` | `true` | Offer OAuth 2.1 sign-in (when access keys exist) |
+| `OllMem:Mcp:OAuth:SigningKeyBase64` | derived from the master key | Signs OAuth client ids, codes and tokens |
+| `OllMem:Mcp:OAuth:AllowedRedirectUris` | claude.ai and claude.com callbacks | Redirects a client may register |
+| `OllMem:Mcp:OAuth:AllowLoopbackRedirects` | `true` | Also allow `http://localhost:*` and `http://127.0.0.1:*` |
+| `OllMem:Mcp:OAuth:AccessTokenMinutes` / `RefreshTokenDays` | `60` / `30` | Token lifetimes |
+| `OllMem:Admin:Enabled` | `true` | Serve `/admin` |
+| `OllMem:Admin:KeySha256` (or `Key`) | none | The admin key; without one the panel answers this machine only |
+
+As environment variables, lists are numbered: `OllMem__Mcp__AccessKeys__0__Name`,
+`OllMem__Mcp__AccessKeys__0__KeySha256`, `OllMem__Mcp__AccessKeys__0__Owners__0`,
+`OllMem__Mcp__AccessKeys__0__Owners__1`, then `…AccessKeys__1__…` for a second
+key. Make a key and its hash with:
+
+```bash
+KEY=$(openssl rand -hex 32); echo "$KEY"; printf %s "$KEY" | shasum -a 256
+```
+
+See [Use it from anywhere](usage.md#use-it-from-anywhere-remote-mcp),
+[The admin panel](usage.md#the-admin-panel-admin) and, for how it works,
+[Remote access](../developer-guide/remote-access.md).
+
+## Export, import and migrate
+
+These are `ollmem-mcp` commands, so they read the MCP server's variables to
+find the store. One more applies to `migrate`:
+
+| Variable | What it does |
+|---|---|
+| `OLLMEM_MIGRATE_TARGET_KEY_BASE64` | Master key for the target store, when it should differ from `OLLMEM_MASTER_KEY_BASE64` (the source's). Payloads are re-encrypted under it. |
+
+Bundle signing keys come from `ollmem-mcp keygen` and are passed as files
+(`--key-file`), never as settings. See
+[Backups and moving between machines](usage.md#backups-and-moving-between-machines-export-import-migrate).
+
+## Documents
+
+Chunk size and strategy are chosen per call (`strategy`, `maxChunkChars`),
+not configured. Limits: 2,000,000 characters per document, 5,000 chunks,
+chunks between 200 and 8,000 characters.
 
 ## Settings only developers touch
 

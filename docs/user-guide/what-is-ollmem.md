@@ -44,7 +44,11 @@ OllMem is a **memory notebook for AI assistants**. It sits next to your AI and:
   cost. No Ollama installed? OllMem still works with simpler built-in logic.
 - Your AI assistant talks to OllMem either over a small **HTTP API** or over
   **MCP** (the Model Context Protocol — a standard plug that tools like Claude
-  Desktop understand out of the box).
+  Desktop understand out of the box). MCP works on the same machine, or over
+  HTTP from anywhere (claude.ai included) once you give the assistant an
+  access key.
+- You look after it in a browser: the **admin panel** at `/admin` shows every
+  memory, lets you confirm or reject what a model guessed, and takes backups.
 
 ## Ready?
 

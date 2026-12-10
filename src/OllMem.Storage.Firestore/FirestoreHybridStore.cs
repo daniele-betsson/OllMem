@@ -96,6 +96,9 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
         return docs.Select(ToNode).ToList();
     }
 
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListAllAsync(CancellationToken ct = default) =>
+        (await _ctx.Memories.GetSnapshotAsync(ct)).Documents.Select(ToNode).ToList();
+
     public async ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default) =>
         (await CurrentDocumentsAsync(_ctx.Memories, ct)).Select(ToNode).ToList();
 

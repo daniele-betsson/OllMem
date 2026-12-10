@@ -19,8 +19,8 @@ API), which matching to use (simple or LLM via Ollama), where memories should
 live (SQLite / git-synced / Google Cloud Firestore / in-memory), then installs
 dependencies, builds everything, writes the configuration, smoke-tests the
 result, and can register the MCP server with Claude Desktop, Claude Code,
-Cursor, VS Code (GitHub Copilot), the GitHub Copilot CLI/desktop app, and the
-Gemini CLI. With Firestore persistence it can also deploy the API to Firebase
+Cursor, VS Code (GitHub Copilot), the GitHub Copilot CLI/desktop app, the
+Gemini CLI and Codex. With Firestore persistence it can also deploy the API to Firebase
 (Cloud Run + Firebase Hosting), so your memory is reachable from every machine
 and cloud agent:
 
@@ -100,6 +100,11 @@ For developers:
 - **Verifiable & encrypted** — AES-256-GCM per-namespace encryption at rest,
   Ed25519 request signing, hash-chained tamper-evident audit log
   (REQ-1.3/2.3/3.3).
+- **Reachable from anywhere** — the same MCP tools over HTTP at `/mcp`, behind
+  access keys and a built-in OAuth 2.1 sign-in for claude.ai connectors; an
+  admin panel at `/admin`; a container image and `docker-compose.yml`.
+- **Movable** — signed export/import bundles and `ollmem-mcp migrate` between
+  SQLite, git and Firestore, without ever bringing back an erased memory.
 - **Portable** — HTTP API and an MCP (Model Context Protocol) server; persist
   to SQLite, to a **git-synced repo shared by all your machines**, or to
   **Google Cloud Firestore** (with one-command deployment to Firebase Hosting +
@@ -115,8 +120,10 @@ OllMem.sln
 │  ├─ OllMem.Storage.Firestore/ Google Cloud Firestore stores (cloud memory, opt-in)
 │  ├─ OllMem.Storage.Git/     Git-synced persistent stores (shared memory, opt-in)
 │  ├─ OllMem.Storage.Sqlite/  SQLite persistent stores (opt-in)
-│  ├─ OllMem.Api/             ASP.NET Core minimal API + Ed25519 auth
-│  └─ OllMem.Mcp/             Model Context Protocol server (stdio)
+│  ├─ OllMem.Api/             ASP.NET Core minimal API + Ed25519 auth, /mcp, /admin
+│  ├─ OllMem.Mcp.Tools/       The ollmem_* MCP tools (shared by stdio and HTTP)
+│  └─ OllMem.Mcp/             MCP server (stdio) + trust/export/import/migrate commands
+├─ bench/                     Benchmark harness (drives ollmem-mcp over JSON-RPC)
 └─ tests/
    └─ OllMem.Core.Tests/      xUnit unit + API integration tests
 ```

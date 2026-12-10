@@ -51,6 +51,13 @@ public interface IVectorStore
     /// <summary>All active nodes in a namespace (used by conflict resolution).</summary>
     ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(Namespace ns, CancellationToken ct = default);
 
+    /// <summary>
+    /// Every node in every namespace regardless of status, tombstones
+    /// included. Backs export and migration, which must carry history and
+    /// erasures to the target so a forgotten memory can't come back.
+    /// </summary>
+    ValueTask<IReadOnlyList<MemoryNode>> ListAllAsync(CancellationToken ct = default);
+
     /// <summary>All active nodes across every namespace (used by the graph visualizer).</summary>
     ValueTask<IReadOnlyList<MemoryNode>> ListAllActiveAsync(CancellationToken ct = default);
 

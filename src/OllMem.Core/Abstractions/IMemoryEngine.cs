@@ -37,6 +37,19 @@ public readonly record struct ConsolidateResult(
     IReadOnlyList<Guid> RetiredSessionIds,
     bool DryRun);
 
+/// <summary>What storing a document did.</summary>
+/// <param name="Subject">The graph subject its memories share, e.g. <c>doc:install-guide</c>.</param>
+/// <param name="Header">The header memory naming the document.</param>
+/// <param name="Chunks">What storing each chunk did, in order.</param>
+/// <param name="RetiredChunks">Chunks of an earlier, longer version that were retired.</param>
+/// <param name="Extracted">Facts extracted from the chunks, if asked for.</param>
+public sealed record DocumentResult(
+    string Subject,
+    RememberResult Header,
+    IReadOnlyList<RememberResult> Chunks,
+    int RetiredChunks,
+    IReadOnlyList<RememberResult> Extracted);
+
 /// <summary>Labels attached to memories at write time.</summary>
 /// <param name="Project">The project the memories belong to; null for none.</param>
 /// <param name="Tags">Free-form tags; normalised and de-duplicated.</param>
@@ -125,6 +138,22 @@ public interface IMemoryEngine
         CancellationToken ct = default);
 
     /// <summary>
+    /// Store a document as a header memory plus one memory per chunk, all
+    /// under the graph subject <c>doc:&lt;slug of title&gt;</c> and tagged
+    /// <c>document</c>. Ingesting the same title again keeps unchanged chunks,
+    /// supersedes changed ones and retires chunks past the new end. Chunks skip
+    /// semantic de-duplication. With <see cref="Documents.DocumentOptions.Extract"/>,
+    /// facts are also extracted from each chunk (as candidates).
+    /// </summary>
+    ValueTask<DocumentResult> RememberDocumentAsync(
+        Namespace ns,
+        string title,
+        string text,
+        Documents.DocumentOptions? options = null,
+        WriteLabels? labels = null,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Auto-extract facts from a transcript and store them (REQ-2.1). Returns
     /// the results for each fact persisted. Extracted facts start as
     /// <see cref="MemoryTrust.Candidate"/> unless configured otherwise.
@@ -168,6 +197,21 @@ public interface IMemoryEngine
     ValueTask<MemoryDetail?> GetAsync(
         string owner,
         Guid id,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Why a memory keeps being mentioned: the recalls that returned it, newest
+    /// first, each with its rank, the digest of its query and every factor of
+    /// its score, read back from the audit log. With <paramref name="query"/>,
+    /// only recalls of that query (matched by digest; the log never holds query
+    /// text). Null when the id is unknown or not visible to the owner.
+    /// </summary>
+    ValueTask<RecallExplanation?> WhyAsync(
+        string owner,
+        Guid id,
+        string? query = null,
+        int limit = 10,
         bool includeLinkedOwners = true,
         CancellationToken ct = default);
 
@@ -405,6 +449,31 @@ public interface IMemoryEngine
         Namespace target,
         bool dryRun = false,
         WriteLabels? labels = null,
+        CancellationToken ct = default);
+
+    // ---- Portability ------------------------------------------------------------
+
+    /// <summary>
+    /// Everything stored for <paramref name="owners"/> (and, optionally, the
+    /// owners linked to them), history and tombstones included, with their
+    /// owner links and suppressions: a portable copy for another machine or
+    /// backend. Null or empty exports the whole store.
+    /// </summary>
+    ValueTask<Portability.MemoryBundle> ExportAsync(
+        IReadOnlyCollection<string>? owners = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Merge a bundle into this store by memory id. A memory erased here is
+    /// never brought back, an erasure in the bundle is applied here, trust is
+    /// never raised, and the later metadata edit wins. Payloads are encrypted
+    /// again under this store's key, and memories embedded with another model
+    /// are embedded again.
+    /// </summary>
+    ValueTask<Portability.ImportResult> ImportAsync(
+        Portability.MemoryBundle bundle,
+        Portability.ImportOptions? options = null,
         CancellationToken ct = default);
 
     /// <summary>

@@ -6,7 +6,7 @@ namespace OllMem.Mcp;
 /// copied into each repository. Keep it short: clients put it in the model's
 /// context on every session, and the per-tool descriptions carry the detail.
 /// </summary>
-internal static class ServerInstructions
+public static class ServerInstructions
 {
     public const string Text = """
         OllMem is your persistent, cross-session memory. Use it actively.
@@ -47,6 +47,10 @@ internal static class ServerInstructions
         and needs confirm=true, so use it only when the user wants something gone. ollmem_suppress hides a whole
         topic. Memories with trust "Candidate" were derived by a model and not yet confirmed by a person; you
         cannot confirm or reject memories yourself, the user does that with `ollmem-mcp trust` in a terminal.
+
+        Documents: ollmem_remember_document stores a README, design doc or notes as chunks under the subject
+        doc:<slug of title>; storing the same title again updates it. ollmem_why explains why a memory keeps
+        coming back (every recall that returned it, with its score breakdown).
 
         Past and change: pass asOf (ISO-8601) to recall or neighbors to answer as memory stood then; use
         ollmem_history to see every version of a relation. If you wrote to a session scope, run

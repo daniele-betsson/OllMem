@@ -60,6 +60,13 @@ Contract notes:
   The default filters `ListOwnersHistoryAsync`; override it when your store
   can filter on status (all four built-in stores do, and their
   `SearchOwnersAsync` is built on it).
+- `ListAllAsync()` returns **every** node in every namespace, whatever its
+  status, tombstones included. Export and `migrate` read it, so a store that
+  leaves anything out (forgotten tombstones especially) would let an erased
+  memory come back on the other side. It has no default: implement it.
+- `GetAsync(id)` must find a node whatever its status. Import uses it to merge
+  by id; ids are global, and a node arriving under an id the store already
+  holds in another namespace is refused.
 - `ListDeadEndsAsync(owners)` has a default implementation that filters
   `ListOwnersHistoryAsync`. It runs before every recall and in the
   pre-tool-use hook, so override it when your store can filter on

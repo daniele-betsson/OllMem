@@ -18,6 +18,8 @@ Technical guides for developers:
 1. [Architecture](developer-guide/architecture.md) — how the pieces fit together, project layout, namespace affinity + owner links, PRD traceability
 2. [Extending the model backend](developer-guide/extending-models.md) — plug in different LLMs and embedding models (Ollama models, cloud APIs, your own)
 3. [Extending storage](developer-guide/extending-storage.md) — plug in different databases, blob networks (Walrus/IPFS) and audit ledgers
+4. [Remote access](developer-guide/remote-access.md) — `/mcp` over HTTP, its access keys and OAuth 2.1 server, and the admin API
+5. [The bench](../bench/README.md) — measure recall, dead-end matching and the hooks against a real server
 
 ## Quick links
 
@@ -31,4 +33,11 @@ Technical guides for developers:
 | See which owners are linked | [Using OllMem → Linked identities](user-guide/usage.md#linked-identities) |
 | Use a different Ollama model | [Configuration → Models](user-guide/configuration.md#the-brain-model-settings) |
 | Use OpenAI/Anthropic/other cloud models | [Extending models](developer-guide/extending-models.md) |
+| Use my memory from claude.ai or another machine | [Using OllMem → Remote MCP](user-guide/usage.md#use-it-from-anywhere-remote-mcp) |
+| Browse, confirm or clean up memories | [Using OllMem → Admin panel](user-guide/usage.md#the-admin-panel-admin) |
+| Back up, restore or move to another backend | [Using OllMem → Backups](user-guide/usage.md#backups-and-moving-between-machines-export-import-migrate) |
+| Store a README or design doc | [Using OllMem → Documents](user-guide/usage.md#documents-v1documents) |
+| Find out why a memory keeps coming up | [Using OllMem → Why](user-guide/usage.md#why-was-this-mentioned-v1memoriesidwhy) |
+| Run OllMem in Docker | [Using OllMem → Container](user-guide/usage.md#running-it-in-a-container) |
+| Measure recall quality | [bench/README.md](../bench/README.md) |
 | Store vectors in pgvector / a graph DB / IPFS | [Extending storage](developer-guide/extending-storage.md) |
