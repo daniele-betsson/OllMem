@@ -107,16 +107,21 @@ or `Superseded`.
 2. `IVectorStore.SearchAsync` ranks active nodes in the caller's own namespace
    by cosine similarity.
 3. `IOwnerLinkStore.GetLinkedOwnersAsync` resolves the caller's identity, and
-   `IVectorStore.SearchOwnersAsync` ranks candidates across every namespace
-   those owners hold (see [Recall reaches beyond the exact
-   namespace](#recall-reaches-beyond-the-exact-namespace)).
+   `IVectorStore.ListOwnersActiveAsync` reads the current memories of every
+   namespace those owners hold (see [Recall reaches beyond the exact
+   namespace](#recall-reaches-beyond-the-exact-namespace)). The engine ranks
+   them by cosine similarity and, from the same rows, builds a
+   `Retrieval.LexicalIndex` (BM25 over statements). Memories that contain a
+   distinctive query term join the candidates however the embedding ranks
+   them.
 4. `IDecayScorer.Weight` computes a freshness multiplier in `[floor, 1.0]`
    from recency (exponential, `HalfLifeDays`) and usage (log-scaled
    `AccessCount`).
 5. `NamespaceAffinityScorer.Score` weights each candidate by how close its
    namespace is to the caller's.
 6. Results are deduplicated and reranked by
-   `similarity × decayWeight × namespaceAffinity`; access stats of the returned
+   `similarity × decayWeight × namespaceAffinity` (× the lifecycle, trust,
+   experience and lexical weights); access stats of the returned
    nodes are updated (feeding back into future decay).
 
 ### Reading the past
@@ -162,8 +167,9 @@ An exact `(owner, scope, scopeId)` match is not the only thing recall sees.
 
 1. `IVectorStore.SearchAsync(ns, …)` — the caller's own namespace, always fully
    considered so it can never be crowded out.
-2. `IVectorStore.SearchOwnersAsync(linkedOwners, …)` — every namespace belonging
-   to the caller's owner *or* an owner linked to it.
+2. `IVectorStore.ListOwnersActiveAsync(linkedOwners, …)` — every namespace
+   belonging to the caller's owner *or* an owner linked to it, ranked by the
+   engine both by cosine similarity and by BM25 over the same rows.
 
 Candidates are then merged, deduplicated, and weighted by
 `NamespaceAffinityScorer`:

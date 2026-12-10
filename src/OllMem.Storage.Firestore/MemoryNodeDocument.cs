@@ -36,6 +36,9 @@ internal sealed class MemoryNodeDocument
     [FirestoreProperty("reinstateHints")] public List<string>? ReinstateHints { get; set; }
     [FirestoreProperty("statusReason")] public string? StatusReason { get; set; }
     [FirestoreProperty("updatedAt")] public string? UpdatedAt { get; set; }
+    [FirestoreProperty("outcome")] public int Outcome { get; set; }
+    [FirestoreProperty("effort")] public int? Effort { get; set; }
+    [FirestoreProperty("lesson")] public string? Lesson { get; set; }
 
     public static MemoryNodeDocument From(MemoryNode node) => new()
     {
@@ -66,6 +69,9 @@ internal sealed class MemoryNodeDocument
         ReinstateHints = node.ReinstateHints.Count == 0 ? null : node.ReinstateHints.ToList(),
         StatusReason = node.StatusReason,
         UpdatedAt = node.UpdatedAt is { } updated ? Iso(updated) : null,
+        Outcome = (int)node.Outcome,
+        Effort = node.Effort,
+        Lesson = node.Lesson,
     };
 
     public MemoryNode ToNode(Guid id) => new()
@@ -83,7 +89,7 @@ internal sealed class MemoryNodeDocument
         SupersededBy = SupersededBy is null ? null : Guid.Parse(SupersededBy),
         RetiredAt = string.IsNullOrEmpty(RetiredAt) ? null : ParseIso(RetiredAt),
         // Documents written before these fields existed read back as no
-        // project or tags, Unknown provenance and Accepted trust (all zero).
+        // project or tags, Unknown provenance, Accepted trust and no outcome (all zero).
         Project = Project,
         Tags = Tags ?? [],
         Provenance = (MemoryProvenance)Provenance,
@@ -91,6 +97,9 @@ internal sealed class MemoryNodeDocument
         ReinstateHints = ReinstateHints ?? [],
         StatusReason = StatusReason,
         UpdatedAt = string.IsNullOrEmpty(UpdatedAt) ? null : ParseIso(UpdatedAt),
+        Outcome = (ExperienceOutcome)Outcome,
+        Effort = Effort,
+        Lesson = Lesson,
     };
 
     internal static byte[] EmbeddingToBytes(float[] vector) =>

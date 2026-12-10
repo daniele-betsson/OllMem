@@ -93,6 +93,91 @@ public sealed record MemoryActionRequest
     public string? Project { get; init; }
 }
 
+/// <summary>Record a dead end: an approach that was tried and given up.</summary>
+public sealed record LogAbandonedRequest : ScopedRequest
+{
+    public string Approach { get; init; } = "";
+    public string Reason { get; init; } = "";
+
+    /// <summary>What worked instead, if anything did.</summary>
+    public string? InsteadUse { get; init; }
+
+    /// <summary>Effort spent finding out, 1-5.</summary>
+    public int? Effort { get; init; }
+    public string? Project { get; init; }
+    public IReadOnlyList<string>? Tags { get; init; }
+}
+
+/// <summary>Record what came of a piece of work.</summary>
+public sealed record RecordOutcomeRequest : ScopedRequest
+{
+    public string Task { get; init; } = "";
+
+    /// <summary>succeeded, pivoted or abandoned.</summary>
+    public string Outcome { get; init; } = "";
+    public int? Effort { get; init; }
+
+    /// <summary>What happened; required when abandoned.</summary>
+    public string? Summary { get; init; }
+    public string? Lesson { get; init; }
+    public string? Project { get; init; }
+    public IReadOnlyList<string>? Tags { get; init; }
+}
+
+/// <summary>Check text against the known dead ends. A POST so the text stays out of URLs and logs.</summary>
+public sealed record CheckAbandonedRequest
+{
+    public string Owner { get; init; } = "";
+    public string Text { get; init; } = "";
+    public string? Project { get; init; }
+    public int Limit { get; init; } = 5;
+}
+
+public sealed record DeadEndMatchDto(
+    MemoryDto Memory,
+    string Approach,
+    string Reason,
+    string? InsteadUse,
+    bool Strong,
+    double Coverage,
+    IReadOnlyList<string> MatchedTerms)
+{
+    public static DeadEndMatchDto From(DeadEndMatch m) => new(
+        MemoryDto.From(m.Node), m.Approach, m.Reason, m.Node.Lesson, m.Strong, Math.Round(m.Coverage, 2), m.MatchedTerms);
+}
+
+public sealed record BriefingChangeDto(MemoryDto Previous, MemoryDto? Current, DateTimeOffset ChangedAt);
+
+public sealed record BriefingDto(
+    string Owner,
+    string? Project,
+    DateTimeOffset GeneratedAt,
+    IReadOnlyList<MemoryDto> DeadEnds,
+    IReadOnlyList<MemoryDto> Preferences,
+    IReadOnlyList<MemoryDto> ProjectFacts,
+    IReadOnlyList<BriefingChangeDto> RecentChanges,
+    IReadOnlyList<MemoryDto> Stale,
+    int StaleCount,
+    IReadOnlyList<MemoryDto> Candidates,
+    int CandidateCount,
+    IReadOnlyList<string> Suppressions,
+    string Text)
+{
+    public static BriefingDto From(Briefing b) => new(
+        b.Owner, b.Project, b.GeneratedAt,
+        b.DeadEnds.Select(MemoryDto.From).ToList(),
+        b.Preferences.Select(MemoryDto.From).ToList(),
+        b.ProjectFacts.Select(MemoryDto.From).ToList(),
+        b.RecentChanges.Select(c => new BriefingChangeDto(
+            MemoryDto.From(c.Previous), c.Current is null ? null : MemoryDto.From(c.Current), c.ChangedAt)).ToList(),
+        b.Stale.Select(MemoryDto.From).ToList(),
+        b.StaleCount,
+        b.Candidates.Select(MemoryDto.From).ToList(),
+        b.CandidateCount,
+        b.Suppressions.Select(s => s.Topic).ToList(),
+        b.ToText());
+}
+
 public sealed record SuppressRequest
 {
     public string Owner { get; init; } = "";
@@ -199,12 +284,16 @@ public sealed record MemoryDto(
     string Trust,
     string? StatusReason,
     IReadOnlyList<string> ReinstateHints,
-    DateTimeOffset? UpdatedAt)
+    DateTimeOffset? UpdatedAt,
+    string Outcome,
+    int? Effort,
+    string? Lesson)
 {
     public static MemoryDto From(MemoryNode n) => new(
         n.Id, n.Statement, EdgeDto.From(n.Edge), n.Status.ToString(),
         n.BlobRef, n.AccessCount, n.CreatedAt, n.LastAccessedAt, n.RetiredAt, n.SupersededBy,
-        n.Project, n.Tags, n.Provenance.ToString(), n.Trust.ToString(), n.StatusReason, n.ReinstateHints, n.UpdatedAt);
+        n.Project, n.Tags, n.Provenance.ToString(), n.Trust.ToString(), n.StatusReason, n.ReinstateHints, n.UpdatedAt,
+        n.Outcome.ToString(), n.Effort, n.Lesson);
 }
 
 public sealed record RememberResponse(MemoryDto Memory, Guid? SupersededId, string Outcome)
@@ -259,7 +348,12 @@ public sealed record ScoredMemoryDto(
     bool WeakMatch,
     double LifecycleWeight,
     double TrustWeight,
-    bool ReinstateSuggested)
+    bool ReinstateSuggested,
+    double ExperienceWeight,
+    bool DeadEndWarning,
+    double LexicalScore,
+    double LexicalWeight,
+    bool LexicalMatch)
 {
     public static ScoredMemoryDto From(ScoredMemory s) => new(
         MemoryDto.From(s.Node),
@@ -271,7 +365,12 @@ public sealed record ScoredMemoryDto(
         s.WeakMatch,
         Math.Round(s.LifecycleWeight, 4),
         Math.Round(s.TrustWeight, 4),
-        s.ReinstateSuggested);
+        s.ReinstateSuggested,
+        Math.Round(s.ExperienceWeight, 4),
+        s.DeadEndWarning,
+        Math.Round(s.LexicalScore, 4),
+        Math.Round(s.LexicalWeight, 4),
+        s.LexicalMatch);
 }
 
 public sealed record KeyPairResponse(string PublicKeyHex, string PrivateKeyHex);

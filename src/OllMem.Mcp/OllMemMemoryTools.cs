@@ -89,11 +89,14 @@ public static partial class OllMemMemoryTools
     private const int CompactSnippetLength = 160;
 
     [McpServerTool(Name = "ollmem_recall")]
-    [Description("Recall the most relevant memories for a query using hybrid semantic search with time-aware " +
-                 "reranking (recent and frequently used facts are prioritised). Returns ranked memories with scores; " +
-                 "weakMatch marks results that are probably filler rather than answers. Pass asOf to answer as the " +
+    [Description("Recall the most relevant memories for a query using hybrid search (embeddings plus exact-token " +
+                 "BM25 matching) with time-aware reranking (recent and frequently used facts are prioritised). " +
+                 "Returns ranked memories with scores; weakMatch marks results that are probably filler rather than " +
+                 "answers, and lexicalMatch marks results containing every distinctive query word (an error code, a " +
+                 "library, a version), which are real matches even at low similarity. Pass asOf to answer as the " +
                  "memory stood at a past instant instead of now, and compact=true for a token-cheap list of ids " +
-                 "and snippets (fetch the full memory with ollmem_get).")]
+                 "and snippets (fetch the full memory with ollmem_get). Dead ends the query names come first, " +
+                 "flagged deadEndWarning: that approach was tried and abandoned, so don't repeat it.")]
     public static async Task<string> RecallAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
@@ -133,6 +136,8 @@ public static partial class OllMemMemoryTools
                 status = s.Node.Status == MemoryStatus.Active ? null : s.Node.Status.ToString(),
                 trust = s.Node.Trust == MemoryTrust.Accepted ? null : s.Node.Trust.ToString(),
                 reinstateSuggested = s.ReinstateSuggested ? true : (bool?)null,
+                deadEndWarning = s.DeadEndWarning ? true : (bool?)null,
+                lexicalMatch = s.LexicalMatch ? true : (bool?)null,
             }));
         }
 
@@ -148,6 +153,11 @@ public static partial class OllMemMemoryTools
             lifecycleWeight = s.LifecycleWeight == 1.0 ? (double?)null : Math.Round(s.LifecycleWeight, 4),
             trustWeight = s.TrustWeight == 1.0 ? (double?)null : Math.Round(s.TrustWeight, 4),
             reinstateSuggested = s.ReinstateSuggested ? true : (bool?)null,
+            experienceWeight = s.ExperienceWeight == 1.0 ? (double?)null : Math.Round(s.ExperienceWeight, 4),
+            deadEndWarning = s.DeadEndWarning ? true : (bool?)null,
+            lexicalScore = s.LexicalScore == 0 ? (double?)null : Math.Round(s.LexicalScore, 4),
+            lexicalWeight = s.LexicalWeight == 1.0 ? (double?)null : Math.Round(s.LexicalWeight, 4),
+            lexicalMatch = s.LexicalMatch ? true : (bool?)null,
         }));
     }
 
@@ -492,6 +502,9 @@ public static partial class OllMemMemoryTools
         statusReason = n.StatusReason,
         reinstateHints = n.ReinstateHints.Count == 0 ? null : n.ReinstateHints,
         updatedAt = n.UpdatedAt,
+        outcome = n.Outcome == ExperienceOutcome.None ? null : n.Outcome.ToString(),
+        effort = n.Effort,
+        lesson = n.Lesson,
     };
 
     private static string Serialize(object value) => JsonSerializer.Serialize(value, Json);

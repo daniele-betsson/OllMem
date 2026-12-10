@@ -139,4 +139,55 @@ public sealed class FirestorePersistenceTests
         Assert.NotEqual(plaintext, stored);                    // stored form is ciphertext
         Assert.Equal(plaintext, _cipher.Decrypt("owner/user/u1", stored!));
     }
+
+    [Fact]
+    public async Task Dead_ends_persist_and_the_outcome_query_finds_them()
+    {
+        if (!EmulatorAvailable) return;
+
+        var ns = new Namespace("owner", MemoryScope.Agent, "a1");
+        var (engine1, _) = NewEngine(TimeProvider.System);
+        var dead = await engine1.LogAbandonedAsync(ns, "onnxruntime on alpine", "SIGILL on musl", "debian-slim", effort: 4);
+        await engine1.RememberAsync(ns, "An ordinary fact about alpine");
+
+        var (engine2, _) = NewEngine(TimeProvider.System);
+        var match = Assert.Single(await engine2.CheckAbandonedAsync("owner", "onnxruntime alpine"));
+        Assert.Equal(dead.Node.Id, match.Node.Id);
+        Assert.Equal(4, match.Node.Effort);
+        Assert.Equal("debian-slim", match.Node.Lesson);
+    }
+}
+
+/// <summary>The Firestore document mapping, tested without the emulator.</summary>
+public sealed class FirestoreDocumentMappingTests
+{
+    [Fact]
+    public void Experience_fields_round_trip_and_old_documents_read_as_ordinary_facts()
+    {
+        var node = new MemoryNode
+        {
+            Id = Guid.NewGuid(),
+            Namespace = new Namespace("Owner", MemoryScope.Agent, "a1"),
+            Statement = "Abandoned approach 'x y' because z.",
+            Edge = GraphEdge.Create("x y", "abandoned_because", "z"),
+            Embedding = [0.5f, 0.25f],
+            Outcome = ExperienceOutcome.Abandoned,
+            Effort = 3,
+            Lesson = "use w",
+        };
+
+        var back = OllMem.Storage.Firestore.MemoryNodeDocument.From(node).ToNode(node.Id);
+        Assert.Equal(ExperienceOutcome.Abandoned, back.Outcome);
+        Assert.Equal(3, back.Effort);
+        Assert.Equal("use w", back.Lesson);
+
+        var legacy = OllMem.Storage.Firestore.MemoryNodeDocument.From(node);
+        legacy.Outcome = 0;
+        legacy.Effort = null;
+        legacy.Lesson = null;
+        var old = legacy.ToNode(node.Id);
+        Assert.Equal(ExperienceOutcome.None, old.Outcome);
+        Assert.Null(old.Effort);
+        Assert.Null(old.Lesson);
+    }
 }

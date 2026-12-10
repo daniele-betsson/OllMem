@@ -168,6 +168,24 @@ public sealed class MemoryNode
     public DateTimeOffset? UpdatedAt { get; set; }
 
     /// <summary>
+    /// What came of the work this memory records: none for an ordinary fact;
+    /// <see cref="ExperienceOutcome.Abandoned"/> marks a dead end.
+    /// </summary>
+    public ExperienceOutcome Outcome { get; set; }
+
+    /// <summary>How hard the work was, 1 (trivial) to 5 (hard-won); null if not recorded.</summary>
+    public int? Effort { get; set; }
+
+    /// <summary>
+    /// For a dead end, what worked instead; for another outcome, the lesson
+    /// worth keeping. Null when none was recorded.
+    /// </summary>
+    public string? Lesson { get; set; }
+
+    /// <summary>A current memory recording an abandoned approach.</summary>
+    public bool IsDeadEnd => Outcome == ExperienceOutcome.Abandoned && Status.IsCurrent();
+
+    /// <summary>
     /// A copy that keeps identity, namespace and timestamps but none of the
     /// content, for <see cref="MemoryStatus.Forgotten"/>.
     /// </summary>
@@ -189,6 +207,7 @@ public sealed class MemoryNode
         Trust = Trust,
         StatusReason = reason,
         UpdatedAt = at,
+        // Outcome, effort and lesson are content too, so the tombstone drops them.
     };
 
     /// <summary>

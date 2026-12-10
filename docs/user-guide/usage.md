@@ -106,12 +106,28 @@ Each result comes with these scores:
 - `namespaceAffinity` — how close the memory's namespace is to the one you
   asked from (1 = the same namespace, lower for a sibling scope or a linked
   identity — see [One person, several machines](#one-person-several-machines))
-- `finalScore` — similarity × freshness × affinity; results are sorted by this
+- `lexicalScore` / `lexicalWeight` — how well the memory's words match your
+  question's exact words (BM25, 0–1), and the lift that gives it (up to 1.5×).
+  Left out when the memory shares no distinctive word with the question
+- `lexicalMatch` — `true` when the memory contains every distinctive word of
+  your question: a real match even if its meaning scored low
+- `finalScore` — similarity × freshness × affinity × the other weights below;
+  results are sorted by this
 - `weakMatch` — `true` when the result is probably filler rather than an answer:
   its similarity is well below the best result's (under 75% of it by default),
-  or under the absolute threshold you configured. Weak matches are still
-  returned, but they don't count as a use of the memory, so noise can't earn
-  freshness by turning up in searches
+  or under the absolute threshold you configured. A `lexicalMatch` is never
+  weak. Weak matches are still returned, but they don't count as a use of the
+  memory, so noise can't earn freshness by turning up in searches
+
+**Exact words count too.** Embeddings capture meaning but blur exact tokens:
+an error code like `CS0246`, a library like `onnxruntime`, a version like
+`1.17.3`. So recall also runs a word match (BM25) over the same memories. A
+memory that contains a *distinctive* word of your question (one that at most a
+fifth of your memories contain) joins the results even when its meaning ranks
+it low, and is lifted by up to 1.5×. Words nearly every memory contains, like
+"user", don't count. Dotted, hyphenated and camelCase names match whole and by
+their parts, so `SqliteHybridStore.cs` matches "hybrid store". The word match
+reads the memories recall already loads, so nothing extra is stored.
 
 `topK` is how many results you want (1–100, default 5). It is a ceiling, not
 a promise: add `"minSimilarity": 0.3` to drop anything whose meaning is less
@@ -251,6 +267,158 @@ What forgetting can't reach:
   records a content fingerprint instead of the statement. Entries written by
   older versions still contain their statements, and the hash chain means they
   can't be edited without the log reporting tampering.
+
+## Dead ends and outcomes (the graveyard)
+
+The most expensive thing an agent can do is retry something that already
+failed. OllMem keeps a graveyard of abandoned approaches and a record of how
+work ended:
+
+```bash
+# "We tried X, it failed because Y, Z worked instead"
+curl -s -X POST $BASE/v1/abandoned -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"agent","scopeId":"claude-code",
+  "approach":"onnxruntime on alpine","reason":"SIGILL on musl",
+  "insteadUse":"debian-slim base image","effort":4,"project":"ollmem"}'
+
+# How a piece of work ended: succeeded, pivoted or abandoned, with effort 1-5
+curl -s -X POST $BASE/v1/outcomes -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"agent","scopeId":"claude-code",
+  "task":"migrate to .NET 10","outcome":"succeeded","effort":5,"lesson":"bump global.json first"}'
+
+# Is this plan a known dead end? (a POST so the text stays out of URLs)
+curl -s -X POST $BASE/v1/abandoned/check -H 'Content-Type: application/json' \
+  -d '{"owner":"demo","text":"FROM alpine, pip install onnxruntime","project":"ollmem"}'
+```
+
+Both are ordinary memories with a real triple, so history, supersession,
+labels, sync and forget all apply:
+
+- A dead end is `(approach, abandoned_because, reason)`. Logging the same
+  approach with the same reason refreshes it (and can add the effort or what
+  worked instead); a new reason supersedes the old one.
+- An outcome is `(task, outcome, succeeded|pivoted|abandoned)`: one current
+  outcome per task, so a task that was abandoned and later succeeded stops
+  being a dead end. An abandoned outcome needs a `summary` saying why.
+- Matching is a **keyword pass**, not an embedding search, so it takes
+  milliseconds. The approach's distinctive words (three letters or more,
+  common words dropped) must be at least half present in the text to match;
+  all of them, for an approach of two or more words, is a **strong** match.
+  Name approaches by their distinctive words: "onnxruntime on alpine", not
+  "the runtime thing".
+- **Recall lists matching dead ends first**, flagged `deadEndWarning`. They
+  count toward `topK` (at most three, see
+  [configuration](configuration.md#trust-and-lifecycle-weights)). A historical
+  (`asOf`) recall carries no warnings.
+- **Experience changes ranking.** A recorded success is lifted by up to 1.3×
+  at effort 5 (`experienceWeight`), a pivot by half as much; effort 1 or none
+  is 1.0. Dead ends are never amplified: they surface through the warnings.
+- Dead ends follow the project filter: a project-scoped check or recall sees
+  that project's dead ends plus those with no project.
+- Archiving, forgetting or rejecting a dead end lifts it, as for any memory.
+
+## The briefing (`/v1/briefing`)
+
+Everything worth knowing at the start of a session, in one call:
+
+```bash
+curl -s "$BASE/v1/briefing?owner=demo&project=ollmem"
+```
+
+It returns the relevant dead ends, the user's top preferences, the project's
+current facts (without a project: agent lessons that belong to no project),
+what changed in the last 7 days, memories unused for 90+ days, candidates
+awaiting confirmation and suppressed topics. `text` holds the same as one
+compact block of a few hundred tokens, the form the Claude Code session-start
+hook injects. Session memories, rejected memories and suppressed topics stay
+out, and reading the briefing does not count as using a memory.
+
+## Agent hooks
+
+Agents often don't call memory tools even when told to. Hooks make it happen
+without asking. OllMem has them for **Claude Code, Cursor, the GitHub Copilot
+CLI and the Gemini CLI**. `./install.sh` offers them for each of those agents
+it finds (`--hooks-owner <owner>` sets the owner, `--hooks-clients
+claude,cursor` limits the agents, `--no-hooks` skips them all), `./update.sh`
+refreshes installed hooks to the rebuilt launcher and offers them to agents
+found without them (`--hooks` adds them non-interactively), and
+`./install.sh --uninstall` takes them out of every agent again. By hand:
+
+```bash
+ollmem-mcp install-hooks --owner <owner>                    # Claude Code: ~/.claude/settings.json
+ollmem-mcp install-hooks --client cursor  --owner <owner>   # ~/.cursor/hooks.json
+ollmem-mcp install-hooks --client copilot --owner <owner>   # ~/.copilot/hooks/ollmem.json
+ollmem-mcp install-hooks --client gemini  --owner <owner>   # ~/.gemini/settings.json
+ollmem-mcp install-hooks --client cursor --owner <owner> --project  # the project's file instead
+ollmem-mcp install-hooks --owner <owner> --dry-run          # print the result, write nothing
+ollmem-mcp install-hooks --client copilot --remove          # take OllMem's hooks out again
+```
+
+With `--project` the files are `./.claude/settings.json`,
+`./.cursor/hooks.json`, `./.github/hooks/ollmem.json` and
+`./.gemini/settings.json`.
+
+| Hook | What it does |
+|------|--------------|
+| session start → `ollmem-mcp hook session-start` | Injects the briefing (and the owner and project to use) into the session's context |
+| before a shell or file-writing tool call → `ollmem-mcp hook pre-tool-use` | A strong match against a dead end **denies** the call and tells the agent what failed and what worked instead. In Claude Code a weaker match adds a warning to the context and leaves the decision alone; the other agents have no field for that, so a weak match stays quiet there. It never approves a call, so your permission prompts still apply |
+| session end → `ollmem-mcp hook session-end` | Reads what you said in the session transcript, extracts facts into a session scope named after the session id, then consolidates them into the agent's scope |
+
+Each agent's events, tools and files:
+
+| Agent | Events | Tools checked | Transcript | Consolidates into |
+|-------|--------|---------------|------------|-------------------|
+| Claude Code | `SessionStart`, `PreToolUse`, `SessionEnd` | `Bash`, `Edit`, `Write`, `MultiEdit` | `transcript_path` (JSONL) | `agent/claude-code` |
+| Cursor | `sessionStart`, `preToolUse`, `sessionEnd` | `Shell`, `Write` (and `Edit`, `MultiEdit`, `StrReplace` if it sends them) | `transcript_path` (JSONL) | `agent/cursor` |
+| GitHub Copilot CLI | `sessionStart`, `preToolUse`, `sessionEnd` | `bash`, `powershell`, `edit`, `create`, `str_replace`, `apply_patch` | `~/.copilot/session-state/<session>/events.jsonl` | `agent/copilot-cli` |
+| Gemini CLI | `SessionStart`, `BeforeTool`, `SessionEnd` | `run_shell_command`, `write_file`, `replace` | `transcript_path` (best effort: the format isn't documented) | `agent/gemini-cli` |
+
+Details:
+
+- The hooks use the same store and environment variables as the MCP server.
+  `install-hooks` points them at `$OLLMEM_LAUNCHER` (the installer's
+  `ollmem-mcp` launcher sets it), else `ollmem-mcp` on your `PATH`, or
+  `--command <path>`. `--agent-id <id>` on a hook command changes the agent
+  scope session-end consolidates into.
+- The project is the git repository name of the session's working directory
+  (a worktree counts as its main repository); `--project <name>` on a hook
+  command overrides it. Outside a repository there is none.
+- For an edit only the new text is checked (never `old_string` / `old_str`,
+  nor a patch's removed lines), so removing code that uses a dead approach is
+  never blocked. A single-word approach (e.g. "traefik") only ever warns; it
+  is too broad to block on.
+- Every hook **fails open**: bad input, a missing store or any error leaves
+  the agent's own decision alone and exits 0, with a note on stderr. For
+  Cursor that means answering `{}`, since Cursor blocks a permission hook that
+  prints nothing; for Copilot the pre-tool-use command ends in `|| true`,
+  since Copilot denies the call when that hook exits non-zero. session-start
+  and pre-tool-use use no model and, on git storage, no network; pre-tool-use
+  typically answers in about 100 ms once the process is up.
+- **Cursor also runs Claude Code's hooks** from `~/.claude/settings.json`
+  (Settings → Agents → Third-Party Imports, on by default). The Claude Code
+  hook notices when Cursor is the one running it: it answers in Cursor's
+  format, or, when OllMem's own Cursor hooks are installed too, it does
+  nothing, so nothing runs twice.
+- Cursor documents `sessionStart`'s `additional_context` but also calls that
+  hook fire-and-forget, and some users report the context never reaching the
+  model. If Cursor sessions don't show the briefing, that is why;
+  pre-tool-use and session-end don't depend on it.
+- The Gemini CLI doesn't wait for `SessionEnd` hooks, so extraction there is
+  best effort. Gemini CLI was succeeded by Antigravity CLI in June 2026;
+  whether Antigravity reads `~/.gemini/settings.json` hooks is untested.
+- session-end gets a 60-second timeout (Claude Code's default for SessionEnd is
+  1.5 seconds). Only your own messages are read, the last 16,000 characters,
+  since the extractor mines facts the user states. Extracted facts are
+  candidates until you confirm them.
+- `install-hooks` keeps everything else in the file, writes a timestamped
+  `….ollmem-backup-…` copy beside it before any change, and a second run
+  changes nothing. It rewrites the file as two-space-indented JSON (any
+  comments are dropped). `--remove` deletes only OllMem's handlers, then any
+  group or event they leave empty; a Cursor or Copilot hook file left with
+  nothing else in it is deleted.
+- The installer records the owner as `OLLMEM_OWNER` in `ollmem.env`, which is
+  how `./update.sh` knows it. With in-memory persistence the scripts don't
+  offer hooks: each hook is its own process, so nothing would carry over.
 
 ## Trust: which memories a person stands behind
 
@@ -432,6 +600,10 @@ chain visibly.
 | `GET  /v1/neighbors` | List an entity's relationships (add `asOf` for the past) |
 | `GET  /v1/history` | The full timeline of one relationship |
 | `POST /v1/consolidate` | Promote a session's memories into an agent or user scope |
+| `POST /v1/abandoned` | Record a dead end (`approach`, `reason`, optional `insteadUse`, `effort`) |
+| `POST /v1/outcomes` | Record how work ended (`task`, `outcome`, optional `effort`, `summary`, `lesson`) |
+| `POST /v1/abandoned/check` | Check text against the known dead ends (keyword match) |
+| `GET  /v1/briefing` | The start-of-session briefing for an owner, optionally a `project` |
 | `GET  /v1/graph` | Dump the graph (+ owner links) — all namespaces, or one via owner/scope/scopeId |
 | `GET  /graph` | Interactive graph visualizer in the browser |
 | `GET  /v1/audit` | Read + verify the audit log |
@@ -446,7 +618,11 @@ these memory tools with zero extra code:
 |------|-----------------------------------|
 | `ollmem_remember` | Save one fact (optionally with `project` and `tags`) |
 | `ollmem_extract` | Save all facts from a conversation (they start as unconfirmed candidates) |
-| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `project`/`tags` filter, `compact` returns ids and snippets only) |
+| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `project`/`tags` filter, `compact` returns ids and snippets only); matching dead ends come first |
+| `ollmem_briefing` | Everything worth knowing at the start of a session, in one compact block |
+| `ollmem_log_abandoned` | Record an approach that failed, why, and what worked instead |
+| `ollmem_record_outcome` | Record how a piece of work ended, with an effort score |
+| `ollmem_check_abandoned` | Check a plan or command against known dead ends |
 | `ollmem_get` | Fetch one memory by id, with what it replaced and what replaced it |
 | `ollmem_list` | Page through one namespace's memories |
 | `ollmem_stats` | Count memories per namespace, by status, with open candidates |

@@ -252,6 +252,51 @@ v1.MapDelete("/suppressions", async (string? owner, string? topic, HttpContext c
     return await engine.UnsuppressTopicAsync(ns.Owner, topic, ct) ? Results.NoContent() : Results.NotFound();
 });
 
+// Experience and the graveyard. Bad input (blank approach, effort outside
+// 1-5, an unknown outcome) is a 400.
+v1.MapPost("/abandoned", async (LogAbandonedRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
+    return await BadInputAs400(async () => RememberResponse.From(
+        await engine.LogAbandonedAsync(ns, req.Approach, req.Reason, req.InsteadUse, req.Effort, labels, ct)));
+});
+
+v1.MapPost("/outcomes", async (RecordOutcomeRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
+    return await BadInputAs400(async () => RememberResponse.From(await engine.RecordOutcomeAsync(
+        ns, req.Task, Experience.ParseOutcome(req.Outcome), req.Effort, req.Summary, req.Lesson, labels, ct)));
+});
+
+// A lookup, but a POST so the checked text stays out of URLs and access logs.
+v1.MapPost("/abandoned/check", async (CheckAbandonedRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = req.Owner }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    return await BadInputAs400(async () =>
+    {
+        var matches = await engine.CheckAbandonedAsync(ns.Owner, req.Text, req.Project, req.Limit, !IsSigned(ctx), ct);
+        return new { count = matches.Count, deadEnds = matches.Select(DeadEndMatchDto.From).ToList() };
+    });
+});
+
+// The session-start briefing; `text` holds the compact form a hook injects.
+v1.MapGet("/briefing", async (string? owner, string? project, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    return await BadInputAs400(async () =>
+        BriefingDto.From(await engine.BriefingAsync(ns.Owner, project, null, !IsSigned(ctx), ct)));
+});
+
 // Counts by status for every namespace of an owner.
 v1.MapGet("/stats", async (string? owner, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
 {
@@ -410,6 +455,18 @@ static async Task<IResult> MemoryAction<T>(MemoryActionRequest req, HttpContext 
     catch (InvalidOperationException ex)
     {
         return Results.Conflict(new { error = ex.Message });
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+}
+
+static async Task<IResult> BadInputAs400<T>(Func<Task<T>> action)
+{
+    try
+    {
+        return Results.Ok(await action());
     }
     catch (ArgumentException ex)
     {

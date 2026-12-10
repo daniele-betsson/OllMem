@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 using OllMem.Core.Domain;
 
 namespace OllMem.Storage.Git;
@@ -9,7 +10,9 @@ namespace OllMem.Storage.Git;
 /// only ever produce a git conflict when they both modified the <i>same</i>
 /// memory — and those conflicts are resolved field-wise by <see cref="Merge"/>.
 /// Fields added after the first release are optional, so older documents still
-/// deserialise (as no project or tags, Unknown provenance, Accepted trust).
+/// deserialise (as no project or tags, Unknown provenance, Accepted trust, no
+/// outcome). The experience fields are left out of a file while unset, so
+/// ordinary memories' files don't change just because the fields exist.
 /// </summary>
 internal sealed record MemoryNodeDocument(
     Guid Id,
@@ -34,7 +37,10 @@ internal sealed record MemoryNodeDocument(
     MemoryTrust Trust = MemoryTrust.Accepted,
     IReadOnlyList<string>? ReinstateHints = null,
     string? StatusReason = null,
-    DateTimeOffset? UpdatedAt = null)
+    DateTimeOffset? UpdatedAt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ExperienceOutcome Outcome = ExperienceOutcome.None,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Effort = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Lesson = null)
 {
     public static MemoryNodeDocument From(MemoryNode node) => new(
         node.Id,
@@ -59,7 +65,10 @@ internal sealed record MemoryNodeDocument(
         node.Trust,
         node.ReinstateHints.Count == 0 ? null : node.ReinstateHints,
         node.StatusReason,
-        node.UpdatedAt);
+        node.UpdatedAt,
+        node.Outcome,
+        node.Effort,
+        node.Lesson);
 
     public MemoryNode ToNode()
     {
@@ -88,6 +97,9 @@ internal sealed record MemoryNodeDocument(
             ReinstateHints = ReinstateHints ?? [],
             StatusReason = StatusReason,
             UpdatedAt = UpdatedAt,
+            Outcome = Outcome,
+            Effort = Effort,
+            Lesson = Lesson,
         };
     }
 
@@ -100,7 +112,8 @@ internal sealed record MemoryNodeDocument(
     /// <item>A retirement (superseded, consolidated) on either side wins over
     /// the reversible states, so facts don't resurrect.</item>
     /// <item>Otherwise the metadata (lifecycle state, project, tags, trust,
-    /// hints, reason) comes from the side edited last.</item>
+    /// hints, reason, and an experience's outcome, effort and lesson) comes
+    /// from the side edited last.</item>
     /// <item>Usage stats take the maximum and the earliest creation time is kept.</item>
     /// </list>
     /// </summary>
@@ -126,6 +139,9 @@ internal sealed record MemoryNodeDocument(
             ReinstateHints = edited.ReinstateHints,
             StatusReason = edited.StatusReason,
             UpdatedAt = edited.UpdatedAt,
+            Outcome = edited.Outcome,
+            Effort = edited.Effort,
+            Lesson = edited.Lesson,
 
             // The three retirement fields describe one event, so they are taken
             // from one side together rather than picked independently.
@@ -161,7 +177,8 @@ internal sealed record MemoryNodeDocument(
 
     private static string EditKey(MemoryNodeDocument d) => string.Join('|',
         (int)d.Status, (int)d.Trust, d.Project ?? "", string.Join(',', d.Tags ?? []),
-        string.Join(',', d.ReinstateHints ?? []), d.StatusReason ?? "");
+        string.Join(',', d.ReinstateHints ?? []), d.StatusReason ?? "",
+        (int)d.Outcome, d.Effort?.ToString() ?? "", d.Lesson ?? "");
 
     // Null (never recorded) counts as earliest.
     private static bool Earlier(DateTimeOffset? a, DateTimeOffset? b) =>

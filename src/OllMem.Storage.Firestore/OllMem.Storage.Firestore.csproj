@@ -15,4 +15,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The document mapping is unit-tested directly, since the store tests need the emulator. -->
+    <InternalsVisibleTo Include="OllMem.Core.Tests" />
+  </ItemGroup>
+
 </Project>

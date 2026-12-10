@@ -47,6 +47,29 @@ public sealed class SqlitePersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task Lexical_recall_reads_only_current_rows()
+    {
+        var ns = new Namespace("owner", MemoryScope.User, "u1");
+        var (engine, _) = NewEngine(TimeProvider.System);
+        await engine.RememberAsync(ns, "The build failed with CS0246 on the old feed",
+            GraphEdge.Create("build", "fails with", "CS0246"));
+        var current = await engine.RememberAsync(ns, "The build is green again",
+            GraphEdge.Create("build", "fails with", "nothing"));
+        await engine.RememberAsync(ns, "User lives in Lisbon", GraphEdge.Create("user", "lives in", "Lisbon"));
+        var exact = await engine.RememberAsync(ns, "Pinned onnxruntime to 1.17.3 after the SIGILL",
+            GraphEdge.Create("onnxruntime", "pinned to", "1.17.3"));
+
+        Assert.NotNull(current.SupersededId);
+        var results = await engine.RecallAsync(ns, "onnxruntime 1.17.3", topK: 3);
+        Assert.Equal(exact.Node.Id, results[0].Node.Id);
+        Assert.True(results[0].LexicalMatch);
+
+        // The superseded statement is the only one containing the code, and
+        // it is not current, so nothing matches it lexically.
+        Assert.DoesNotContain(await engine.RecallAsync(ns, "CS0246", topK: 3), r => r.LexicalMatch);
+    }
+
+    [Fact]
     public async Task Memories_survive_a_restart()
     {
         var ns = new Namespace("owner", MemoryScope.User, "u1");
@@ -286,6 +309,12 @@ public sealed class SqlitePersistenceTests : IDisposable
             Assert.Equal(MemoryProvenance.Unknown, reloaded.Provenance);
             Assert.Equal(MemoryTrust.Accepted, reloaded.Trust);
             Assert.Null(reloaded.UpdatedAt);
+
+            // Phase 2 columns too: an old row is an ordinary fact, not an experience.
+            Assert.Equal(ExperienceOutcome.None, reloaded.Outcome);
+            Assert.Null(reloaded.Effort);
+            Assert.Null(reloaded.Lesson);
+            Assert.Empty(await store.ListDeadEndsAsync(new HashSet<string> { "owner" }));
         }
         finally
         {
@@ -339,5 +368,58 @@ public sealed class SqlitePersistenceTests : IDisposable
         insert.Parameters.AddWithValue("$id", id.ToString());
         insert.Parameters.AddWithValue("$embedding", new byte[16]);
         insert.ExecuteNonQuery();
+    }
+}
+
+public sealed class SqliteExperiencePersistenceTests : IDisposable
+{
+    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"ollmem-exp-{Guid.NewGuid():N}.db");
+    private readonly AesGcmPayloadCipher _cipher = AesGcmPayloadCipher.CreateEphemeral();
+    private SqliteStoreContext? _ctx;
+
+    private (OllMemMemoryEngine Engine, SqliteHybridStore Store) NewEngine()
+    {
+        _ctx ??= SqliteStoreContext.ForFile(_dbPath);
+        var hybrid = new SqliteHybridStore(_ctx);
+        return (new OllMemMemoryEngine(
+            new HashingEmbeddingService(256), hybrid, hybrid, new SqliteBlobStore(_ctx), _cipher,
+            new SoftDecayScorer(), new RuleBasedFactExtractor(), new SqliteAuditLog(_ctx), TimeProvider.System,
+            new SqliteOwnerLinkStore(_ctx), suppressions: new SqliteSuppressionStore(_ctx)), hybrid);
+    }
+
+    [Fact]
+    public async Task Dead_ends_and_outcomes_survive_a_restart_and_the_outcome_query_finds_them()
+    {
+        var ns = new Namespace("owner", MemoryScope.Agent, "claude-code");
+        var (engine1, _) = NewEngine();
+        var dead = await engine1.LogAbandonedAsync(ns, "onnxruntime on alpine", "SIGILL on musl",
+            "debian-slim base image", effort: 4, labels: new WriteLabels("ollmem", ["docker"]));
+        await engine1.RecordOutcomeAsync(ns, "migrate to dotnet 10", ExperienceOutcome.Succeeded, effort: 5,
+            summary: "all tests green", lesson: "bump global.json first");
+        await engine1.RememberAsync(ns, "Ordinary fact about alpine images");
+
+        var (engine2, store2) = NewEngine();
+        var node = await store2.GetAsync(dead.Node.Id);
+        Assert.Equal(ExperienceOutcome.Abandoned, node!.Outcome);
+        Assert.Equal(4, node.Effort);
+        Assert.Equal("debian-slim base image", node.Lesson);
+        Assert.Equal("ollmem", node.Project);
+
+        var deadEnds = await store2.ListDeadEndsAsync(new HashSet<string> { "OWNER" });
+        Assert.Equal(dead.Node.Id, Assert.Single(deadEnds).Id);
+
+        var matches = await engine2.CheckAbandonedAsync("owner", "FROM alpine RUN pip install onnxruntime", "ollmem");
+        Assert.True(Assert.Single(matches).Strong);
+
+        // An archived dead end leaves the outcome query too.
+        await engine2.ArchiveAsync("owner", dead.Node.Id);
+        Assert.Empty(await store2.ListDeadEndsAsync(new HashSet<string> { "owner" }));
+    }
+
+    public void Dispose()
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var f in new[] { _dbPath, _dbPath + "-wal", _dbPath + "-shm" })
+            if (File.Exists(f)) File.Delete(f);
     }
 }

@@ -96,8 +96,13 @@ queried:
   `scopeId` or a different scope tier.
 - `0.75` — more distant scope/scopeId combination.
 - `similarity`, `decayWeight` (soft-decay freshness), and `namespaceAffinity`
-  multiply into `finalScore`. Exact matches still win ties; nearby memories are
-  ranked lower but no longer invisible.
+  multiply into `finalScore`, together with the lifecycle, trust, experience
+  and `lexicalWeight` factors. Exact matches still win ties; nearby memories
+  are ranked lower but no longer invisible.
+- Recall also matches exact words (BM25): a memory containing every
+  distinctive word of the query is flagged `lexicalMatch` and is never
+  `weakMatch`, so put the exact identifier, error code or version in the query
+  when you have one.
 - Memories from outside the caller's own namespace must clear a minimum raw
   similarity before they are considered at all, so a broadened hit that shows
   up is a real signal.
@@ -190,7 +195,11 @@ twice is harmless; the second run finds nothing left to promote.
 | Tool | Purpose |
 | --- | --- |
 | `ollmem_remember` | Store one fact; optional subject/predicate/object triple. |
-| `ollmem_recall` | Hybrid semantic search with decay + namespace-affinity reranking; `asOf` reads the past, `minSimilarity` sets a relevance floor, `compact` returns ids + snippets. Results carry `weakMatch` — treat those as filler. |
+| `ollmem_recall` | Hybrid search (embeddings + exact-token BM25) with decay + namespace-affinity reranking; `asOf` reads the past, `minSimilarity` sets a relevance floor, `compact` returns ids + snippets. Results carry `weakMatch` — treat those as filler. Dead ends the query names come first, flagged `deadEndWarning`. |
+| `ollmem_briefing` | One compact start-of-session block for an owner (and optional project): dead ends, top preferences, project facts, recent changes, stale memories, open candidates, suppressions. The session-start hook injects it. |
+| `ollmem_log_abandoned` | Record a dead end the moment you give up on an approach: `(approach, abandoned_because, reason)` plus what worked instead and an effort 1–5. The pre-tool-use hook then blocks repeats. |
+| `ollmem_record_outcome` | Record how work ended (succeeded, pivoted, abandoned) with effort 1–5, as `(task, outcome, …)`; hard-won successes rank higher. |
+| `ollmem_check_abandoned` | Fast keyword check of a plan or command against known dead ends (no embedding, writes nothing). |
 | `ollmem_get` | One memory by id, any status, with its validity window, successor and predecessors. |
 | `ollmem_list` | Page through one exact namespace, newest first, optionally by status. |
 | `ollmem_stats` | Memory counts by status per namespace (linked owners included). |
@@ -208,6 +217,19 @@ twice is harmless; the second run finds nothing left to promote.
 | `ollmem_link_owners` | Declare two owner ids the same caller. |
 | `ollmem_linked_owners` | List all linked owner ids. |
 | `ollmem_unlink_owners` | Remove an owner link. |
+
+### Claude Code hooks
+
+Instructions alone don't make agents call memory tools, so OllMem also ships
+Claude Code hooks: `ollmem-mcp install-hooks --owner jonathansant` (add
+`--project` for `./.claude/settings.json`, `--dry-run` to preview;
+`--client cursor|copilot|gemini` installs the same hooks for Cursor, the
+GitHub Copilot CLI or the Gemini CLI). They inject the briefing at session
+start, deny shell and file-writing calls that repeat a known dead end, and at
+session end extract the transcript into a session scope and consolidate it
+into the agent's scope (`agent/claude-code` for Claude Code). With the hooks installed, still log
+dead ends with `ollmem_log_abandoned` as they happen: the hook can only block
+what has been recorded.
 
 ## Working on this repo
 

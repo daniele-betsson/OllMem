@@ -10,7 +10,10 @@ Five minutes from zero to your first stored memory.
 > configuration and launchers into `~/.ollmem`, smoke-tests the result, and can
 > register the MCP server with your AI tools (Claude Desktop, Claude Code,
 > Cursor, VS Code / GitHub Copilot, the Copilot CLI, Gemini CLI), symlink the
-> launchers into `~/.local/bin`, and set the API up as a login service. With
+> launchers into `~/.local/bin`, install OllMem's [agent
+> hooks](usage.md#agent-hooks) for Claude Code, Cursor, the Copilot CLI and
+> the Gemini CLI (a memory briefing at session start, a dead-end guard,
+> extraction at session end), and set the API up as a login service. With
 > Firestore persistence it can also deploy the API itself to Firebase (Cloud
 > Run + Firebase Hosting), so your memory is reachable from every machine —
 > `./install.sh --persistence firestore --deploy-firebase`. Re-running it is
@@ -24,7 +27,9 @@ Five minutes from zero to your first stored memory.
 > current source without touching your configuration, master key, or stored
 > memories, restarts the API service if one is running, and can add a
 > component your original install skipped — an MCP-only installation is
-> offered the HTTP API, which serves the dashboard (`./update.sh --help`).
+> offered the HTTP API, which serves the dashboard, and agents found without
+> OllMem's hooks are offered them (`./update.sh --help`). Installed hooks are
+> refreshed to the rebuilt launcher.
 > To keep the API running in the background and start it at every login, run
 > `./service.sh` — it installs a launchd agent (macOS) or systemd user
 > service (Linux), and also gives you `status`, `restart`, `logs`, and

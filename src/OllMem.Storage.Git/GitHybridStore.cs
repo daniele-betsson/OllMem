@@ -68,7 +68,16 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
     }
 
     public async ValueTask<IReadOnlyList<(MemoryNode Node, double Similarity)>> SearchOwnersAsync(
-        IReadOnlySet<string> owners, float[] queryEmbedding, int topK, CancellationToken ct = default)
+        IReadOnlySet<string> owners, float[] queryEmbedding, int topK, CancellationToken ct = default) =>
+        (await ListOwnersActiveAsync(owners, ct))
+            .Where(n => n.Embedding.Length == queryEmbedding.Length)
+            .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
+            .OrderByDescending(x => x.Similarity)
+            .Take(Math.Max(0, topK))
+            .ToList();
+
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListOwnersActiveAsync(
+        IReadOnlySet<string> owners, CancellationToken ct = default)
     {
         if (owners.Count == 0)
             return [];
@@ -87,10 +96,7 @@ public sealed class GitHybridStore : IVectorStore, IGraphStore
             return files
                 .Select(ReadNode)
                 .OfType<MemoryNode>()
-                .Where(n => n.Status.IsCurrent() && n.Embedding.Length == queryEmbedding.Length)
-                .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
-                .OrderByDescending(x => x.Similarity)
-                .Take(Math.Max(0, topK))
+                .Where(n => n.Status.IsCurrent())
                 .ToList();
         }
         finally

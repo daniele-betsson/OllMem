@@ -120,7 +120,8 @@ public sealed class SqliteStoreContext
     private static void Migrate(SqliteConnection conn)
     {
         // Nullable, so rows written before a column existed read back as the
-        // honest default: no project or tags, Unknown provenance, Accepted trust.
+        // honest default: no project or tags, Unknown provenance, Accepted
+        // trust, and no outcome (an ordinary fact).
         foreach (var (column, type) in new[]
         {
             ("retired_at", "TEXT"),
@@ -131,6 +132,9 @@ public sealed class SqliteStoreContext
             ("reinstate_hints", "TEXT"),
             ("status_reason", "TEXT"),
             ("updated_at", "TEXT"),
+            ("outcome", "INTEGER"),
+            ("effort", "INTEGER"),
+            ("lesson", "TEXT"),
         })
         {
             if (ColumnExists(conn, "memories", column))
@@ -140,6 +144,11 @@ public sealed class SqliteStoreContext
             alter.CommandText = $"ALTER TABLE memories ADD COLUMN {column} {type}";
             alter.ExecuteNonQuery();
         }
+
+        // After the columns exist: the dead-end keyword pass filters on outcome.
+        using var index = conn.CreateCommand();
+        index.CommandText = "CREATE INDEX IF NOT EXISTS ix_memories_outcome_status ON memories (outcome, status)";
+        index.ExecuteNonQuery();
     }
 
     private static bool ColumnExists(SqliteConnection conn, string table, string column)

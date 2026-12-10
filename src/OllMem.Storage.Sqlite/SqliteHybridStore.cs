@@ -54,7 +54,16 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
     }
 
     public async ValueTask<IReadOnlyList<(MemoryNode Node, double Similarity)>> SearchOwnersAsync(
-        IReadOnlySet<string> owners, float[] queryEmbedding, int topK, CancellationToken ct = default)
+        IReadOnlySet<string> owners, float[] queryEmbedding, int topK, CancellationToken ct = default) =>
+        (await ListOwnersActiveAsync(owners, ct))
+            .Where(n => n.Embedding.Length == queryEmbedding.Length)
+            .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
+            .OrderByDescending(x => x.Similarity)
+            .Take(Math.Max(0, topK))
+            .ToList();
+
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListOwnersActiveAsync(
+        IReadOnlySet<string> owners, CancellationToken ct = default)
     {
         if (owners.Count == 0)
             return [];
@@ -72,20 +81,11 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         for (var i = 0; i < normalized.Count; i++)
             cmd.Parameters.AddWithValue($"$o{i}", normalized[i]);
 
-        var results = new List<(MemoryNode Node, double Similarity)>();
+        var results = new List<MemoryNode>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
-        {
-            var node = Map(reader);
-            if (node.Embedding.Length != queryEmbedding.Length)
-                continue;
-            results.Add((node, HashingEmbeddingService.CosineSimilarity(queryEmbedding, node.Embedding)));
-        }
-
-        return results
-            .OrderByDescending(x => x.Similarity)
-            .Take(Math.Max(0, topK))
-            .ToList();
+            results.Add(Map(reader));
+        return results;
     }
 
     public async ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(
@@ -156,6 +156,29 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         return list;
     }
 
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListDeadEndsAsync(
+        IReadOnlySet<string> owners, CancellationToken ct = default)
+    {
+        if (owners.Count == 0)
+            return [];
+
+        var normalized = owners.Select(o => o.Trim().ToLowerInvariant()).ToList();
+        await using var conn = _ctx.OpenConnection();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText =
+            $"SELECT {Columns} FROM memories " +
+            $"WHERE outcome = {(int)ExperienceOutcome.Abandoned} AND status IN (0, 3) " +
+            $"AND lower(owner) IN ({string.Join(", ", normalized.Select((_, i) => $"$o{i}"))})";
+        for (var i = 0; i < normalized.Count; i++)
+            cmd.Parameters.AddWithValue($"$o{i}", normalized[i]);
+
+        var list = new List<MemoryNode>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            list.Add(Map(reader));
+        return list;
+    }
+
     // ---- IGraphStore --------------------------------------------------------
 
     // The row is written by the vector upsert; the graph view is the same table,
@@ -212,7 +235,7 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
     private const string Columns =
         "id, namespace_key, owner, scope, scope_id, statement, subject, predicate, object, " +
         "embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by, retired_at, " +
-        "project, tags, provenance, trust, reinstate_hints, status_reason, updated_at";
+        "project, tags, provenance, trust, reinstate_hints, status_reason, updated_at, outcome, effort, lesson";
 
     private static async ValueTask UpsertAsync(SqliteConnection conn, MemoryNode node, CancellationToken ct)
     {
@@ -222,11 +245,13 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
             INSERT INTO memories
                 (id, namespace_key, owner, scope, scope_id, statement, subject, predicate, object,
                  embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by,
-                 retired_at, project, tags, provenance, trust, reinstate_hints, status_reason, updated_at)
+                 retired_at, project, tags, provenance, trust, reinstate_hints, status_reason, updated_at,
+                 outcome, effort, lesson)
             VALUES
                 ($id, $ns, $owner, $scope, $scopeId, $statement, $subject, $predicate, $object,
                  $embedding, $blobRef, $createdAt, $lastAccessedAt, $accessCount, $status, $supersededBy,
-                 $retiredAt, $project, $tags, $provenance, $trust, $hints, $statusReason, $updatedAt)
+                 $retiredAt, $project, $tags, $provenance, $trust, $hints, $statusReason, $updatedAt,
+                 $outcome, $effort, $lesson)
             ON CONFLICT(id) DO UPDATE SET
                 statement = excluded.statement,
                 subject = excluded.subject,
@@ -244,7 +269,10 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
                 trust = excluded.trust,
                 reinstate_hints = excluded.reinstate_hints,
                 status_reason = excluded.status_reason,
-                updated_at = excluded.updated_at;
+                updated_at = excluded.updated_at,
+                outcome = excluded.outcome,
+                effort = excluded.effort,
+                lesson = excluded.lesson;
             """;
         cmd.Parameters.AddWithValue("$id", node.Id.ToString());
         cmd.Parameters.AddWithValue("$ns", node.Namespace.Key);
@@ -272,6 +300,9 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         cmd.Parameters.AddWithValue("$statusReason", (object?)node.StatusReason ?? DBNull.Value);
         cmd.Parameters.AddWithValue(
             "$updatedAt", node.UpdatedAt is { } updated ? Iso(updated) : (object)DBNull.Value);
+        cmd.Parameters.AddWithValue("$outcome", (int)node.Outcome);
+        cmd.Parameters.AddWithValue("$effort", (object?)node.Effort ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$lesson", (object?)node.Lesson ?? DBNull.Value);
 
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -300,6 +331,9 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
             ReinstateHints = ParseList(r.IsDBNull(21) ? null : r.GetString(21)),
             StatusReason = r.IsDBNull(22) ? null : r.GetString(22),
             UpdatedAt = r.IsDBNull(23) ? null : ParseIso(r.GetString(23)),
+            Outcome = r.IsDBNull(24) ? ExperienceOutcome.None : (ExperienceOutcome)r.GetInt32(24),
+            Effort = r.IsDBNull(25) ? null : r.GetInt32(25),
+            Lesson = r.IsDBNull(26) ? null : r.GetString(26),
         };
     }
 

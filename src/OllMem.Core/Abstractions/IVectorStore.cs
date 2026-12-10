@@ -35,6 +35,19 @@ public interface IVectorStore
         int topK,
         CancellationToken ct = default);
 
+    /// <summary>
+    /// The current (active or deprioritised) nodes in every namespace belonging
+    /// to any of <paramref name="owners"/>: the rows <see cref="SearchOwnersAsync"/>
+    /// ranks. Recall reads them once and runs both the cosine scan and the
+    /// lexical (BM25) pass over them. Owner matching is case-insensitive.
+    /// Stores that can filter on status should override this rather than
+    /// reading the full history.
+    /// </summary>
+    async ValueTask<IReadOnlyList<MemoryNode>> ListOwnersActiveAsync(
+        IReadOnlySet<string> owners,
+        CancellationToken ct = default) =>
+        (await ListOwnersHistoryAsync(owners, ct)).Where(n => n.Status.IsCurrent()).ToList();
+
     /// <summary>All active nodes in a namespace (used by conflict resolution).</summary>
     ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(Namespace ns, CancellationToken ct = default);
 
@@ -57,4 +70,16 @@ public interface IVectorStore
     ValueTask<IReadOnlyList<MemoryNode>> ListOwnersHistoryAsync(
         IReadOnlySet<string> owners,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// The current dead ends (<see cref="ExperienceOutcome.Abandoned"/>
+    /// memories) belonging to any of <paramref name="owners"/>. Backs the
+    /// keyword pass that runs before every recall and in the pre-tool-use hook,
+    /// so stores that can filter on the outcome should override this rather
+    /// than reading every memory.
+    /// </summary>
+    async ValueTask<IReadOnlyList<MemoryNode>> ListDeadEndsAsync(
+        IReadOnlySet<string> owners,
+        CancellationToken ct = default) =>
+        (await ListOwnersHistoryAsync(owners, ct)).Where(n => n.IsDeadEnd).ToList();
 }

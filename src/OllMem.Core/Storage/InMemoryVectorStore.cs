@@ -74,6 +74,15 @@ public sealed class InMemoryVectorStore : IVectorStore
         return ValueTask.FromResult<IReadOnlyList<(MemoryNode, double)>>(top);
     }
 
+    public ValueTask<IReadOnlyList<MemoryNode>> ListOwnersActiveAsync(
+        IReadOnlySet<string> owners, CancellationToken ct = default)
+    {
+        // Don't rely on the caller's set using a case-insensitive comparer.
+        var match = new HashSet<string>(owners, StringComparer.OrdinalIgnoreCase);
+        return ValueTask.FromResult<IReadOnlyList<MemoryNode>>(
+            _nodes.Values.Where(n => n.Status.IsCurrent() && match.Contains(n.Namespace.Owner)).ToList());
+    }
+
     public ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(Namespace ns, CancellationToken ct = default) =>
         ValueTask.FromResult<IReadOnlyList<MemoryNode>>(EnumerateActive(ns).ToList());
 

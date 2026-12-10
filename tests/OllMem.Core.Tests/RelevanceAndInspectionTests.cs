@@ -95,8 +95,11 @@ public class RelevanceAndInspectionTests
         var ns = EngineFactory.UserNamespace();
         var stored = await engine.RememberAsync(ns, "User likes jazz music", GraphEdge.Create("user", "likes", "jazz"));
 
-        var hit = Assert.Single(await engine.RecallAsync(ns, "jazz music", topK: 1));
+        // "concert" is in no memory, so this is not an exact-token match, which
+        // would never be flagged weak.
+        var hit = Assert.Single(await engine.RecallAsync(ns, "jazz concert", topK: 1));
 
+        Assert.False(hit.LexicalMatch);
         Assert.True(hit.WeakMatch);
         var detail = await engine.GetAsync(ns.Owner, stored.Node.Id);
         Assert.Equal(0, detail!.Node.AccessCount);

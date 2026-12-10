@@ -296,10 +296,33 @@ environment variables).
 |---------|-----------------------|---------|---------------|
 | `OllMem:Recall:DeprioritisedWeight` | `OLLMEM_RECALL_DEPRIORITISED_WEIGHT` | `0.2` | Ranking multiplier for a deprioritised memory |
 | `OllMem:Recall:CandidateWeight` | `OLLMEM_RECALL_CANDIDATE_WEIGHT` | `0.9` | Ranking multiplier for an unconfirmed candidate |
+| `OllMem:Recall:ExperienceMaxBoost` | `OLLMEM_RECALL_EXPERIENCE_MAX_BOOST` | `1.3` | The most a recorded success is lifted, at effort 5 (a pivot gets half). Between 1 and 3; kept modest because a big lift lets an off-topic success outrank a real match |
+| `OllMem:Recall:MaxDeadEndWarnings` | `OLLMEM_RECALL_DEAD_END_WARNINGS` | `3` | How many matching dead ends recall lists first. They count toward `topK`; `0` turns them off |
+| `OllMem:Recall:LexicalMaxBoost` | `OLLMEM_RECALL_LEXICAL_MAX_BOOST` | `1.5` | The most an exact-word (BM25) match lifts a memory, reached when it contains every word of the query. Between 1 and 3; `1` turns the word match off entirely |
+| `OllMem:Recall:LexicalDistinctiveFraction` | `OLLMEM_RECALL_LEXICAL_DISTINCTIVE` | `0.2` | A query word is distinctive when at most this fraction of the searched memories contain it. Only distinctive words bring a memory in or make a `lexicalMatch` |
 | `OllMem:Trust:AcceptDerivedFacts` | `OLLMEM_TRUST_ACCEPT_DERIVED` (`true`) | `false` | Start extracted and consolidated facts as Accepted instead of Candidate. A standing decision that you trust the model; it only affects new writes |
 
 Like the relevance thresholds, the weights only reorder results: they multiply
 `finalScore`, never the similarity that the floor and the weak-match test read.
+
+---
+
+## Agent hooks
+
+The hook commands (`ollmem-mcp hook …`, see [usage](usage.md#agent-hooks))
+read the same variables as the MCP server, plus:
+
+| Variable | Default | What it means |
+|----------|---------|---------------|
+| `OLLMEM_OWNER` | none | Owner for `hook` and `install-hooks` when `--owner` isn't given. `install-hooks` writes the owner into each hook command. The installer records it in `ollmem.env` when it installs the hooks, so `./update.sh` can refresh them |
+| `OLLMEM_LAUNCHER` | `ollmem-mcp` | The launcher `install-hooks` points the hooks at. The installer's `ollmem-mcp` wrapper sets it to itself |
+| `COPILOT_HOME` | `~/.copilot` | Where `install-hooks --client copilot` writes `hooks/ollmem.json`, and where the Copilot session-end hook finds `session-state/<session>/events.jsonl`. Copilot CLI's own variable |
+
+The session-start and pre-tool-use hooks only read, so they ignore
+`OLLMEM_OLLAMA` (no model is needed) and, on git storage, the remote and sync
+interval: they read the local clone that the MCP server keeps in sync. The
+session-end hook uses the full configuration, so its extraction uses your
+Ollama model and its writes are pushed.
 
 ---
 

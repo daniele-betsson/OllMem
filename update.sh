@@ -18,9 +18,14 @@
 #   ./update.sh --yes            non-interactive: rebuild what's installed
 #   ./update.sh --yes --add api  non-interactive: also add the HTTP API
 #
+# Agent hooks installed by install.sh (or `ollmem-mcp install-hooks`) for
+# Claude Code, Cursor, the GitHub Copilot CLI or the Gemini CLI are refreshed
+# to the rebuilt launcher; an agent found without them is offered them
+# (non-interactively only with --hooks).
+#
 # What it never touches: ollmem.env answers you gave at install time, the
-# master key, stored memories, MCP client registrations, and services you
-# did not install.
+# master key, stored memories, MCP client registrations, anyone else's
+# hooks in the agents' hook files, and services you did not install.
 
 set -euo pipefail
 
@@ -56,6 +61,12 @@ Options:
                        (the browser dashboard at /graph needs the HTTP API)
   --port N             HTTP API port when adding the API  (default: 5021)
   --no-pull            Never git pull; build the checkout as-is
+  --hooks              Install OllMem's hooks for every agent found without them
+                       (Claude Code, Cursor, GitHub Copilot CLI, Gemini CLI)
+  --hooks-clients LIST Only these agents, comma-separated: claude,cursor,copilot,gemini
+  --no-hooks           Leave every agent's hooks alone (no refresh, no offer)
+  --hooks-owner NAME   Owner identity for newly installed hooks
+                       (default: OLLMEM_OWNER from ollmem.env, else your login name)
   --yes, -y            Non-interactive: never prompt, take defaults
   -h, --help           Show this help
 EOF
@@ -67,6 +78,7 @@ EOF
 
 OPT_PREFIX=""; OPT_ADD=""; OPT_PORT=""
 NO_PULL=false; NONINTERACTIVE=false
+OPT_HOOKS=false; NO_HOOKS=false; OPT_HOOKS_OWNER=""; OPT_HOOKS_CLIENTS=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -74,6 +86,10 @@ while [ $# -gt 0 ]; do
     --add)     OPT_ADD=${2:?--add needs a value}; shift 2 ;;
     --port)    OPT_PORT=${2:?--port needs a value}; shift 2 ;;
     --no-pull) NO_PULL=true; shift ;;
+    --hooks)   OPT_HOOKS=true; shift ;;
+    --no-hooks) NO_HOOKS=true; shift ;;
+    --hooks-owner) OPT_HOOKS_OWNER=${2:?--hooks-owner needs a value}; shift 2 ;;
+    --hooks-clients) OPT_HOOKS_CLIENTS=${2:?--hooks-clients needs a value}; shift 2 ;;
     --yes|-y)  NONINTERACTIVE=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *)         die "unknown option: $1 (see --help)" ;;
@@ -284,6 +300,8 @@ if $BUILD_MCP; then
 # Starts the OllMem MCP server (stdio) with the configuration from ollmem.env.
 set -euo pipefail
 set -a; . "$ENV_FILE"; set +a
+# Lets 'ollmem-mcp install-hooks' point Claude Code's hooks at this launcher.
+export OLLMEM_LAUNCHER="$PREFIX/bin/ollmem-mcp"
 ${DOTNET_ROOT:+export DOTNET_ROOT="$DOTNET_ROOT"
 }exec "$DOTNET" "$PREFIX/app/mcp/OllMem.Mcp.dll" "\$@"
 EOF
@@ -302,6 +320,144 @@ done
 if $LINKED; then
   $BUILD_API && ln -sf "$PREFIX/bin/ollmem-api" "$HOME/.local/bin/ollmem-api"
   $BUILD_MCP && ln -sf "$PREFIX/bin/ollmem-mcp" "$HOME/.local/bin/ollmem-mcp"
+fi
+
+# ---------------------------------------------------------------------------
+# Agent hooks — refresh installed ones (new launcher path, timeouts or events
+# ship with updates), offer them to agents found without them.
+# ---------------------------------------------------------------------------
+
+HOOKS_STATE=""
+HOOK_CLIENTS="claude cursor copilot gemini"
+add_hooks_state() { HOOKS_STATE="${HOOKS_STATE}    - $1"$'\n'; }
+
+hook_client_label() {
+  case $1 in
+    claude)  echo "Claude Code" ;;
+    cursor)  echo "Cursor" ;;
+    copilot) echo "GitHub Copilot CLI" ;;
+    gemini)  echo "Gemini CLI" ;;
+  esac
+}
+
+hook_client_file() {
+  case $1 in
+    claude)  echo "$HOME/.claude/settings.json" ;;
+    cursor)  echo "$HOME/.cursor/hooks.json" ;;
+    copilot) echo "${COPILOT_HOME:-$HOME/.copilot}/hooks/ollmem.json" ;;
+    gemini)  echo "$HOME/.gemini/settings.json" ;;
+  esac
+}
+
+hook_client_present() {
+  case $1 in
+    claude)  command -v claude >/dev/null 2>&1 || [ -d "$HOME/.claude" ] ;;
+    cursor)  command -v cursor-agent >/dev/null 2>&1 || [ -d "$HOME/.cursor" ] ;;
+    copilot) command -v copilot >/dev/null 2>&1 || [ -d "${COPILOT_HOME:-$HOME/.copilot}" ] ;;
+    gemini)  command -v gemini >/dev/null 2>&1 || [ -d "$HOME/.gemini" ] ;;
+    *)       return 1 ;;
+  esac
+}
+
+hook_client_installed() {
+  local file; file=$(hook_client_file "$1")
+  [ -f "$file" ] && grep -Eq 'ollmem[^"]*hook +session-start' "$file"
+}
+
+hook_client_wanted() {
+  [ -z "$OPT_HOOKS_CLIENTS" ] && return 0
+  case ",$OPT_HOOKS_CLIENTS," in *,"$1",*) return 0 ;; esac
+  return 1
+}
+
+if [ -n "$OPT_HOOKS_CLIENTS" ]; then
+  for _c in $(printf '%s' "$OPT_HOOKS_CLIENTS" | tr ',' ' '); do
+    case " $HOOK_CLIENTS " in *" $_c "*) ;; *) die "--hooks-clients: unknown agent '$_c' (use: claude,cursor,copilot,gemini)" ;; esac
+  done
+fi
+
+# The owner the existing hooks run as: ollmem.env first, else the command
+# line of any agent's installed session-start hook.
+hooks_owner() {
+  local owner client file
+  owner=$(set +eu; . "$ENV_FILE" >/dev/null 2>&1; printf '%s' "${OLLMEM_OWNER:-}")
+  if [ -z "$owner" ]; then
+    for client in $HOOK_CLIENTS; do
+      hook_client_installed "$client" || continue
+      file=$(hook_client_file "$client")
+      owner=$(sed -nE "s/.*hook session-start( --client [a-z]+)? --owner ('[^']*'|[^\" ]*).*/\2/p" "$file" | head -n1)
+      owner=${owner#\'}; owner=${owner%\'}
+      [ -n "$owner" ] && break
+    done
+  fi
+  printf '%s' "$owner"
+}
+
+run_install_hooks() { # CLIENT OWNER
+  local client=$1 owner=$2 out
+  if out=$("$PREFIX/bin/ollmem-mcp" install-hooks --client "$client" --owner "$owner" 2>&1); then
+    printf '%s\n' "$out" | sed 's/^/    /'
+    if ! grep -q '^OLLMEM_OWNER=' "$ENV_FILE"; then
+      cp -- "$ENV_FILE" "$ENV_FILE.bak"
+      {
+        echo
+        echo "# Owner identity of the agent hooks (added by update.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ))"
+        printf 'OLLMEM_OWNER=%q\n' "$owner"
+      } >> "$ENV_FILE"
+    fi
+    return 0
+  fi
+  printf '%s\n' "$out" | sed 's/^/    /'
+  warn "updating the $(hook_client_label "$client") hooks failed — run: $PREFIX/bin/ollmem-mcp install-hooks --client $client --owner $owner"
+  return 1
+}
+
+if $BUILD_MCP && ! $NO_HOOKS; then
+  HOOKS_OWNER=$(hooks_owner)
+  OFFERED_NOTE=false
+  for client in $HOOK_CLIENTS; do
+    hook_client_wanted "$client" || continue
+    label=$(hook_client_label "$client")
+    if hook_client_installed "$client"; then
+      [ -n "$HOOKS_OWNER" ] || HOOKS_OWNER=${OPT_HOOKS_OWNER:-$(id -un)}
+      printf '\n'
+      info "Refreshing the $label hooks"
+      if run_install_hooks "$client" "$HOOKS_OWNER"; then
+        add_hooks_state "$label: up to date (owner: $HOOKS_OWNER)"
+      else
+        add_hooks_state "$label: FAILED"
+      fi
+    elif grep -q '^# Persistence: in-memory' "$ENV_FILE"; then
+      : # nothing survives between hook runs with in-memory persistence
+    elif hook_client_present "$client"; then
+      WANT_HOOKS=$OPT_HOOKS
+      if ! $WANT_HOOKS && ! $NONINTERACTIVE; then
+        if ! $OFFERED_NOTE; then
+          printf '\n'
+          note "OllMem can hook into your coding agents: a memory briefing at session start,"
+          note "a guard that blocks repeating a recorded dead end, and memory extraction"
+          note "when a session ends. Each agent's hook file is backed up first."
+          OFFERED_NOTE=true
+        fi
+        confirm "Install OllMem's hooks for $label ($(hook_client_file "$client"))?" y && WANT_HOOKS=true
+      fi
+      if $WANT_HOOKS; then
+        if [ -n "$OPT_HOOKS_OWNER" ]; then
+          HOOKS_OWNER=$OPT_HOOKS_OWNER
+        elif [ -z "$HOOKS_OWNER" ]; then
+          ask HOOKS_OWNER "Owner identity the hooks recall and remember as" "$(id -un)"
+        fi
+        info "Installing the $label hooks"
+        if run_install_hooks "$client" "$HOOKS_OWNER"; then
+          add_hooks_state "$label: installed (owner: $HOOKS_OWNER)"
+        else
+          add_hooks_state "$label: FAILED"
+        fi
+      else
+        add_hooks_state "$label: not installed — add with: ./update.sh --hooks --hooks-clients $client, or $PREFIX/bin/ollmem-mcp install-hooks --client $client --owner <owner>"
+      fi
+    fi
+  done
 fi
 
 # ---------------------------------------------------------------------------
@@ -421,6 +577,10 @@ elif $BUILD_API; then
   echo "  Smoke test:    API $SMOKE_API"
 else
   echo "  Smoke test:    MCP $SMOKE_MCP"
+fi
+if [ -n "$HOOKS_STATE" ]; then
+  echo "  Agent hooks:"
+  printf '%s' "$HOOKS_STATE"
 fi
 printf '\n'
 

@@ -50,6 +50,20 @@ Contract notes:
   this.
 - `UpsertAsync` is also how the engine updates access stats and marks nodes
   `Superseded` — treat it as insert-or-replace by `node.Id`.
+- **Persist every field of `MemoryNode`**, including the experience fields
+  `Outcome`, `Effort` and `Lesson` (dead ends and work outcomes). Old rows
+  without them must read back as `ExperienceOutcome.None` and nulls.
+- `ListOwnersActiveAsync(owners)` returns the current (active or
+  deprioritised) nodes of every namespace those owners hold, matching owners
+  case-insensitively. Recall reads it once per query and runs both the cosine
+  scan and the BM25 lexical pass over it, so no lexical index is persisted.
+  The default filters `ListOwnersHistoryAsync`; override it when your store
+  can filter on status (all four built-in stores do, and their
+  `SearchOwnersAsync` is built on it).
+- `ListDeadEndsAsync(owners)` has a default implementation that filters
+  `ListOwnersHistoryAsync`. It runs before every recall and in the
+  pre-tool-use hook, so override it when your store can filter on
+  `outcome = Abandoned` and a current status directly (SQLite and Firestore do).
 
 ## `IGraphStore` — the relationship half
 

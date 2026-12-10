@@ -67,6 +67,29 @@ public sealed class GitPersistenceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Lexical_recall_reads_only_current_rows()
+    {
+        var ns = new Namespace("owner", MemoryScope.User, "u1");
+        var (engine, _, _) = NewEngine(NewContext("lexical"));
+        await engine.RememberAsync(ns, "The build failed with CS0246 on the old feed",
+            GraphEdge.Create("build", "fails with", "CS0246"));
+        var current = await engine.RememberAsync(ns, "The build is green again",
+            GraphEdge.Create("build", "fails with", "nothing"));
+        await engine.RememberAsync(ns, "User lives in Lisbon", GraphEdge.Create("user", "lives in", "Lisbon"));
+        var exact = await engine.RememberAsync(ns, "Pinned onnxruntime to 1.17.3 after the SIGILL",
+            GraphEdge.Create("onnxruntime", "pinned to", "1.17.3"));
+
+        Assert.NotNull(current.SupersededId);
+        var results = await engine.RecallAsync(ns, "onnxruntime 1.17.3", topK: 3);
+        Assert.Equal(exact.Node.Id, results[0].Node.Id);
+        Assert.True(results[0].LexicalMatch);
+
+        // The superseded statement is the only one containing the code, and
+        // it is not current, so nothing matches it lexically.
+        Assert.DoesNotContain(await engine.RecallAsync(ns, "CS0246", topK: 3), r => r.LexicalMatch);
+    }
+
+    [Fact]
     public async Task Memories_survive_a_restart()
     {
         var ns = new Namespace("owner", MemoryScope.User, "u1");
@@ -527,5 +550,84 @@ public sealed class GitPersistenceTests : IAsyncLifetime
 
         Assert.Equal(at, MemoryNodeDocument.Merge(legacy, current).RetiredAt);
         Assert.Equal(at, MemoryNodeDocument.Merge(current, legacy).RetiredAt);
+    }
+}
+
+public sealed class GitExperiencePersistenceTests : IAsyncLifetime
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), $"ollmem-git-exp-{Guid.NewGuid():N}");
+    private readonly AesGcmPayloadCipher _cipher = AesGcmPayloadCipher.CreateEphemeral();
+    private GitStoreContext? _ctx;
+
+    private (OllMemMemoryEngine Engine, GitHybridStore Hybrid) NewEngine()
+    {
+        _ctx = new GitStoreContext(new GitStoreOptions
+        {
+            Path = Path.Combine(_root, "repo"), CommitDebounceMs = 0, SyncIntervalSeconds = 0,
+        });
+        var hybrid = new GitHybridStore(_ctx);
+        return (new OllMemMemoryEngine(
+            new HashingEmbeddingService(256), hybrid, hybrid, new GitBlobStore(_ctx), _cipher,
+            new SoftDecayScorer(), new RuleBasedFactExtractor(), new GitAuditLog(_ctx), clock: null,
+            ownerLinks: new GitOwnerLinkStore(_ctx), suppressions: new GitSuppressionStore(_ctx)), hybrid);
+    }
+
+    [Fact]
+    public async Task Experience_fields_round_trip_and_ordinary_files_do_not_carry_them()
+    {
+        var ns = new Namespace("owner", MemoryScope.Agent, "a1");
+        var (engine, _) = NewEngine();
+        var dead = await engine.LogAbandonedAsync(ns, "onnxruntime on alpine", "SIGILL on musl", "debian-slim", effort: 3);
+        var plain = await engine.RememberAsync(ns, "An ordinary fact");
+        await _ctx!.SyncAsync();
+        await _ctx.DisposeAsync();
+
+        var (reopened, hybrid) = NewEngine();
+        var node = await hybrid.GetAsync(dead.Node.Id);
+        Assert.Equal(ExperienceOutcome.Abandoned, node!.Outcome);
+        Assert.Equal(3, node.Effort);
+        Assert.Equal("debian-slim", node.Lesson);
+        Assert.Single(await reopened.CheckAbandonedAsync("owner", "onnxruntime alpine"));
+
+        var plainFile = Directory.GetFiles(Path.Combine(_root, "repo", "nodes"), $"{plain.Node.Id}.json", SearchOption.AllDirectories);
+        var json = await File.ReadAllTextAsync(Assert.Single(plainFile));
+        Assert.DoesNotContain("\"outcome\"", json);
+        Assert.DoesNotContain("\"lesson\"", json);
+    }
+
+    [Fact]
+    public void Merging_experience_edits_keeps_the_later_one_from_either_side()
+    {
+        var id = Guid.NewGuid();
+        var epoch = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var baseDoc = new MemoryNodeDocument(
+            id, "owner", MemoryScope.Agent, "a1", "Abandoned approach 'x y'", "x y", "abandoned_because", "z",
+            Convert.ToBase64String(new byte[16]), null, epoch, epoch, 0, MemoryStatus.Active, null,
+            Outcome: ExperienceOutcome.Abandoned);
+        var a = baseDoc with { Effort = 2, Lesson = "use w", UpdatedAt = epoch.AddHours(1) };
+        var b = baseDoc with { Effort = 5, Lesson = "use v", UpdatedAt = epoch.AddHours(2) };
+
+        var ab = MemoryNodeDocument.Merge(a, b);
+        Assert.Equal(ab, MemoryNodeDocument.Merge(b, a));
+        Assert.Equal(5, ab.Effort);
+        Assert.Equal("use v", ab.Lesson);
+        Assert.Equal(ExperienceOutcome.Abandoned, ab.Outcome);
+
+        // Same edit instant: the tie still breaks the same way in both directions.
+        var c = a with { UpdatedAt = b.UpdatedAt };
+        Assert.Equal(MemoryNodeDocument.Merge(c, b), MemoryNodeDocument.Merge(b, c));
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync()
+    {
+        if (_ctx is not null)
+            await _ctx.DisposeAsync();
+        if (!Directory.Exists(_root))
+            return;
+        foreach (var file in Directory.GetFiles(_root, "*", SearchOption.AllDirectories))
+            File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(_root, recursive: true);
     }
 }

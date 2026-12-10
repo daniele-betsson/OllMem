@@ -260,6 +260,70 @@ public interface IMemoryEngine
         bool includeLinkedOwners = true,
         CancellationToken ct = default);
 
+    // ---- Experience and the graveyard ----------------------------------------
+
+    /// <summary>
+    /// Record a dead end: <paramref name="approach"/> was tried and given up
+    /// because of <paramref name="reason"/>. Stored as the triple
+    /// (approach, abandoned_because, reason), so logging the same approach
+    /// again with a new reason supersedes the old one. Recall lists matching
+    /// dead ends first and the pre-tool-use hook blocks repeats.
+    /// </summary>
+    /// <param name="insteadUse">What worked instead, if anything did.</param>
+    /// <param name="effort">How much was spent finding out, 1-5.</param>
+    ValueTask<RememberResult> LogAbandonedAsync(
+        Namespace ns,
+        string approach,
+        string reason,
+        string? insteadUse = null,
+        int? effort = null,
+        WriteLabels? labels = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Record what came of a piece of work, stored as the triple
+    /// (task, outcome, succeeded|pivoted|abandoned): one current outcome per
+    /// task, so a later outcome supersedes an earlier one. A success ranks
+    /// higher in recall the higher its <paramref name="effort"/>; an abandoned
+    /// outcome is a dead end and needs a <paramref name="summary"/> saying why.
+    /// </summary>
+    ValueTask<RememberResult> RecordOutcomeAsync(
+        Namespace ns,
+        string task,
+        ExperienceOutcome outcome,
+        int? effort = null,
+        string? summary = null,
+        string? lesson = null,
+        WriteLabels? labels = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// The current dead ends whose approach <paramref name="text"/> mentions,
+    /// best match first, by a keyword pass with no embedding call. With a
+    /// project, that project's dead ends plus those with no project. A pure
+    /// lookup: nothing is written, so a hook can call it before every tool use.
+    /// </summary>
+    ValueTask<IReadOnlyList<DeadEndMatch>> CheckAbandonedAsync(
+        string owner,
+        string text,
+        string? project = null,
+        int limit = 5,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// What to know at the start of a session, in one read: relevant dead
+    /// ends, the user's top preferences, the project's current facts, what
+    /// changed recently, stale memories, candidates awaiting confirmation and
+    /// active suppressions. Does not count as an access.
+    /// </summary>
+    ValueTask<Briefing> BriefingAsync(
+        string owner,
+        string? project = null,
+        BriefingOptions? options = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
     // ---- Topic suppression ----------------------------------------------------
 
     /// <summary>

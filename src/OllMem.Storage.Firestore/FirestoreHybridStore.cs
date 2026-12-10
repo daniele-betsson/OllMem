@@ -51,7 +51,16 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
     private const int InFilterChunkSize = 30;
 
     public async ValueTask<IReadOnlyList<(MemoryNode Node, double Similarity)>> SearchOwnersAsync(
-        IReadOnlySet<string> owners, float[] queryEmbedding, int topK, CancellationToken ct = default)
+        IReadOnlySet<string> owners, float[] queryEmbedding, int topK, CancellationToken ct = default) =>
+        (await ListOwnersActiveAsync(owners, ct))
+            .Where(n => n.Embedding.Length == queryEmbedding.Length)
+            .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
+            .OrderByDescending(x => x.Similarity)
+            .Take(Math.Max(0, topK))
+            .ToList();
+
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListOwnersActiveAsync(
+        IReadOnlySet<string> owners, CancellationToken ct = default)
     {
         if (owners.Count == 0)
             return [];
@@ -64,7 +73,7 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
-        var results = new List<(MemoryNode Node, double Similarity)>();
+        var results = new List<MemoryNode>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var i = 0; i < candidates.Count; i += InFilterChunkSize)
         {
@@ -72,19 +81,12 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
             foreach (var doc in await CurrentDocumentsAsync(_ctx.Memories.WhereIn("owner", chunk), ct))
             {
                 // Chunks may overlap on casing variants of the same owner.
-                if (!seen.Add(doc.Id))
-                    continue;
-                var node = ToNode(doc);
-                if (node.Embedding.Length != queryEmbedding.Length)
-                    continue;
-                results.Add((node, HashingEmbeddingService.CosineSimilarity(queryEmbedding, node.Embedding)));
+                if (seen.Add(doc.Id))
+                    results.Add(ToNode(doc));
             }
         }
 
-        return results
-            .OrderByDescending(x => x.Similarity)
-            .Take(Math.Max(0, topK))
-            .ToList();
+        return results;
     }
 
     public async ValueTask<IReadOnlyList<MemoryNode>> ListActiveAsync(
@@ -134,6 +136,22 @@ public sealed class FirestoreHybridStore : IVectorStore, IGraphStore
         }
 
         return results;
+    }
+
+    public async ValueTask<IReadOnlyList<MemoryNode>> ListDeadEndsAsync(
+        IReadOnlySet<string> owners, CancellationToken ct = default)
+    {
+        if (owners.Count == 0)
+            return [];
+
+        // Equality filters on outcome and status, owner matched in memory:
+        // dead ends are few, and this keeps the query off composite indexes.
+        var match = new HashSet<string>(owners.Select(o => o.Trim()), StringComparer.OrdinalIgnoreCase);
+        return (await CurrentDocumentsAsync(
+                _ctx.Memories.WhereEqualTo("outcome", (int)ExperienceOutcome.Abandoned), ct))
+            .Select(ToNode)
+            .Where(n => match.Contains(n.Namespace.Owner))
+            .ToList();
     }
 
     // ---- IGraphStore --------------------------------------------------------

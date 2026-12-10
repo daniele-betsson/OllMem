@@ -42,8 +42,51 @@ public sealed class RecallOptions
     /// </summary>
     public double CandidateWeight { get; set; } = 0.9;
 
+    /// <summary>
+    /// The most a recorded success can be lifted in ranking, reached at effort
+    /// 5: a hard-won success counts for more than an easy one. Effort 1 (or
+    /// none recorded) is 1.0, a pivot gets half the lift, and an abandoned
+    /// outcome is never amplified. Default 1.3, deliberately modest because
+    /// similarity scales are compressed (see the remarks above), so a larger
+    /// lift would let an off-topic success outrank a real match.
+    /// </summary>
+    public double ExperienceMaxBoost { get; set; } = 1.3;
+
+    /// <summary>
+    /// How many dead-end warnings recall puts ahead of the ranked results when
+    /// the query names an abandoned approach. They count toward topK. 0 turns
+    /// the warnings off. Default 3.
+    /// </summary>
+    public int MaxDeadEndWarnings { get; set; } = 3;
+
+    /// <summary>
+    /// The most an exact-token (BM25) match can lift a memory, reached when the
+    /// statement contains every query term (see <see cref="LexicalIndex"/>).
+    /// Memories that contain a distinctive query term also join the candidates
+    /// even when the embedding ranks them low, and one that contains every
+    /// distinctive query term is never flagged <c>weakMatch</c>. 1.0 turns the
+    /// lexical pass off. Default 1.5.
+    /// </summary>
+    public double LexicalMaxBoost { get; set; } = 1.5;
+
+    /// <summary>
+    /// A query term counts as distinctive when at most this fraction of the
+    /// searched memories contain it (and never fewer than one memory). Only
+    /// distinctive terms bring a memory into the lexical candidates or are
+    /// required for a strong match. Default 0.2.
+    /// </summary>
+    public double LexicalDistinctiveFraction { get; set; } = 0.2;
+
     internal void Validate()
     {
+        if (LexicalMaxBoost is < 1 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(LexicalMaxBoost), "LexicalMaxBoost must be within [1, 3].");
+        if (LexicalDistinctiveFraction is <= 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(LexicalDistinctiveFraction), "LexicalDistinctiveFraction must be within (0, 1].");
+        if (ExperienceMaxBoost is < 1 or > 3)
+            throw new ArgumentOutOfRangeException(nameof(ExperienceMaxBoost), "ExperienceMaxBoost must be within [1, 3].");
+        if (MaxDeadEndWarnings is < 0 or > 20)
+            throw new ArgumentOutOfRangeException(nameof(MaxDeadEndWarnings), "MaxDeadEndWarnings must be within [0, 20].");
         if (DeprioritisedWeight is < 0 or > 1)
             throw new ArgumentOutOfRangeException(nameof(DeprioritisedWeight), "DeprioritisedWeight must be within [0, 1].");
         if (CandidateWeight is < 0 or > 1)

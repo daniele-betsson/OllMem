@@ -125,8 +125,12 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         return results;
     }
 
-    /// <summary>Where a fact being stored came from, and the labels it carries.</summary>
-    private sealed record FactOrigin(MemoryProvenance Provenance, MemoryTrust Trust, NormalizedLabels Labels);
+    /// <summary>Where a fact being stored came from, the labels it carries, and the work it records if any.</summary>
+    private sealed record FactOrigin(
+        MemoryProvenance Provenance, MemoryTrust Trust, NormalizedLabels Labels, ExperienceRecord? Experience = null);
+
+    /// <summary>The outcome, effort and lesson of an experience memory, already validated.</summary>
+    private sealed record ExperienceRecord(ExperienceOutcome Outcome, int? Effort, string? Lesson);
 
     private sealed record NormalizedLabels(string? Project, IReadOnlyList<string> Tags)
     {
@@ -185,7 +189,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                     if (string.Equals(prev.Edge.Object, edge.Object, StringComparison.OrdinalIgnoreCase))
                     {
                         // Identical assertion: refresh recency instead of duplicating.
-                        return await RefreshAsync(ns, prev, origin.Labels, "duplicate fact refreshed", ct);
+                        return await RefreshAsync(ns, prev, origin, "duplicate fact refreshed", ct);
                     }
 
                     superseded = prev;
@@ -196,7 +200,11 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         // --- Conflict resolution 2: semantic ----------------------------------
         // Catches what the relation check cannot: a paraphrase of an existing
         // fact, and a contradiction expressed through a different predicate.
-        if (superseded is null)
+        // Experience records skip it: two dead ends for neighbouring approaches
+        // read alike but are both worth keeping, and a dead end must not
+        // retire an ordinary fact (or a success) just by sounding similar. They
+        // are keyed by their triple alone.
+        if (superseded is null && origin.Experience is null)
         {
             var candidates = await _vectors.SearchAsync(ns, embedding, _reconciliation.MaxCandidates, ct);
             if (candidates.Count > 0)
@@ -212,7 +220,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                     {
                         case ReconcileKind.Duplicate:
                             return await RefreshAsync(
-                                ns, target, origin.Labels, $"semantic duplicate refreshed ({verdict.Reason})", ct);
+                                ns, target, origin, $"semantic duplicate refreshed ({verdict.Reason})", ct);
 
                         case ReconcileKind.Supersedes:
                             superseded = target;
@@ -251,6 +259,9 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             Tags = origin.Labels.Tags,
             Provenance = origin.Provenance,
             Trust = origin.Trust,
+            Outcome = origin.Experience?.Outcome ?? ExperienceOutcome.None,
+            Effort = origin.Experience?.Effort,
+            Lesson = origin.Experience?.Lesson,
         };
 
         await _vectors.UpsertAsync(node, ct);
@@ -279,9 +290,10 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(statement)))[..16].ToLowerInvariant();
 
     private async ValueTask<RememberResult> RefreshAsync(
-        Namespace ns, MemoryNode existing, NormalizedLabels labels, string detail, CancellationToken ct)
+        Namespace ns, MemoryNode existing, FactOrigin origin, string detail, CancellationToken ct)
     {
         Touch(existing);
+        var labels = origin.Labels;
 
         // A restatement can add labels the original lacked; it never removes
         // any, and never changes a project that is already set.
@@ -292,6 +304,20 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             existing.Tags = mergedTags;
             existing.Project = project;
             existing.UpdatedAt = _clock.GetUtcNow();
+        }
+
+        // Recording the same outcome again may bring a better effort estimate
+        // or the lesson that was missing; what was recorded is kept otherwise.
+        if (origin.Experience is { } experience && existing.Outcome == experience.Outcome)
+        {
+            var effort = experience.Effort ?? existing.Effort;
+            var lesson = experience.Lesson ?? existing.Lesson;
+            if (effort != existing.Effort || lesson != existing.Lesson)
+            {
+                existing.Effort = effort;
+                existing.Lesson = lesson;
+                existing.UpdatedAt = _clock.GetUtcNow();
+            }
         }
 
         await _vectors.UpsertAsync(existing, ct);
@@ -318,8 +344,6 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         var floor = minSimilarity ?? _recall.MinSimilarity;
         var labelFilter = LabelFilter.From(filter);
 
-        var queryEmbedding = await _embeddings.EmbedAsync(query, ct);
-
         // Broaden beyond the exact namespace: a fact stored under a sibling
         // scopeId, a different scope tier, or an owner explicitly linked as
         // the same identity (IOwnerLinkStore — e.g. the same person's other
@@ -330,28 +354,55 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         var linkedOwners = await _ownerLinks.GetLinkedOwnersAsync(ns.Owner, ct);
         var suppressions = await _suppressions.ListAsync(linkedOwners, ct);
 
+        // Dead ends the query names come first, found by a keyword pass that
+        // needs no embedding. A historical recall answers about the past, so
+        // it carries no present-day warnings.
+        var deadEnds = asOf is null && _recall.MaxDeadEndWarnings > 0
+            ? (await FindDeadEndsAsync(linkedOwners, query, labelFilter, suppressions, ct))
+                .Take(Math.Min(topK, _recall.MaxDeadEndWarnings))
+                .ToList()
+            : [];
+
+        var queryEmbedding = await _embeddings.EmbedAsync(query, ct);
+
         var candidateCount = topK *
             (labelFilter.IsEmpty && suppressions.Count == 0 ? CandidateMultiplier : FilteredCandidateMultiplier);
 
         IReadOnlyList<(MemoryNode Node, double Similarity)> exact;
-        IReadOnlyList<(MemoryNode Node, double Similarity)> broadened;
+        IReadOnlyList<MemoryNode> pool;
         if (asOf is { } at)
         {
             // Historical reads have to see retired facts, which the stores'
             // search methods filter out, so the ranking happens here over the
             // full history instead.
-            exact = await SearchHistoryAsync(
-                await _vectors.ListHistoryAsync(ns, ct), queryEmbedding, candidateCount, at, ct);
-            broadened = await SearchHistoryAsync(
-                await _vectors.ListOwnersHistoryAsync(linkedOwners, ct), queryEmbedding, candidateCount, at, ct);
+            exact = RankByCosine(
+                await ValidAtAsync(await _vectors.ListHistoryAsync(ns, ct), at, ct), queryEmbedding, candidateCount);
+            pool = await ValidAtAsync(await _vectors.ListOwnersHistoryAsync(linkedOwners, ct), at, ct);
         }
         else
         {
             // The caller's own namespace is always fully considered,
             // independently of how it competes with the broadened pool.
             exact = await _vectors.SearchAsync(ns, queryEmbedding, candidateCount, ct);
-            broadened = await _vectors.SearchOwnersAsync(linkedOwners, queryEmbedding, candidateCount, ct);
+            pool = await _vectors.ListOwnersActiveAsync(linkedOwners, ct);
         }
+
+        // One read of the linked owners' memories feeds both passes: the
+        // cosine scan, and the BM25 pass that finds exact tokens (an error
+        // code, a library or a version) the embedding blurs. A memory that
+        // contains a distinctive query term joins the candidates however low
+        // the embedding ranks it.
+        var broadened = RankByCosine(pool, queryEmbedding, candidateCount);
+        var lexical = _recall.LexicalMaxBoost > 1.0
+            ? Retrieval.LexicalIndex.Build(pool).Match(query, _recall.LexicalDistinctiveFraction)
+            : new Dictionary<Guid, Retrieval.LexicalMatch>();
+        var byId = lexical.Count == 0 ? null : pool.GroupBy(n => n.Id).ToDictionary(g => g.Key, g => g.First());
+        var lexicalHits = lexical
+            .OrderByDescending(m => m.Value.Bm25)
+            .Select(m => byId![m.Key])
+            .Where(n => n.Embedding.Length == queryEmbedding.Length)
+            .Take(candidateCount)
+            .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)));
 
         var seen = new HashSet<Guid>(exact.Count + broadened.Count);
 
@@ -359,7 +410,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         // today's clock would fade every fact by the elapsed time.
         var now = asOf ?? _clock.GetUtcNow();
         var scored = new List<ScoredMemory>(exact.Count + broadened.Count);
-        foreach (var (node, similarity) in exact.Concat(broadened))
+        foreach (var (node, similarity) in exact.Concat(broadened).Concat(lexicalHits))
         {
             // The broadened pool overlaps the exact one; keep the first (exact)
             // reading of each node so a memory is never scored twice.
@@ -373,11 +424,14 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                 continue;
 
             var affinity = NamespaceAffinityScorer.Score(ns, node.Namespace, linkedOwners);
+            var lexicalMatch = lexical.GetValueOrDefault(node.Id);
 
             // Outside the caller's own namespace, a weak similarity is noise
             // rather than a plausibly-related fact; don't let namespace breadth
-            // drag in irrelevant results.
-            if (affinity < NamespaceAffinityScorer.Exact && similarity < MinBroadenedSimilarity)
+            // drag in irrelevant results. Containing every distinctive query
+            // term is evidence of relevance in its own right.
+            if (affinity < NamespaceAffinityScorer.Exact && similarity < MinBroadenedSimilarity
+                && lexicalMatch?.Strong != true)
                 continue;
 
             // The relevance floor reads raw similarity, so decay and affinity
@@ -389,26 +443,33 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             var lifecycleWeight = node.Status == MemoryStatus.Deprioritised && !reinstate
                 ? _recall.DeprioritisedWeight
                 : 1.0;
-            var trustWeight = node.Trust == MemoryTrust.Candidate ? _recall.CandidateWeight : 1.0;
-
-            var weight = _decay.Weight(node, now);
-            scored.Add(new ScoredMemory(
-                node, similarity, weight, affinity,
-                similarity * weight * affinity * lifecycleWeight * trustWeight,
-                LifecycleWeight: lifecycleWeight,
-                TrustWeight: trustWeight,
-                ReinstateSuggested: reinstate));
+            scored.Add(Score(ns, node, similarity, now, linkedOwners, reinstate, lifecycleWeight, lexicalMatch));
         }
 
         // Time-aware, namespace-aware reranking: similarity × recency/usage
-        // weight × namespace affinity × lifecycle × trust (PRD REQ-4.2).
+        // weight × namespace affinity × lifecycle × trust × experience ×
+        // lexical (PRD REQ-4.2).
+        var warnings = deadEnds.Select(d =>
+        {
+            var similarity = d.Node.Embedding.Length == queryEmbedding.Length
+                ? HashingEmbeddingService.CosineSimilarity(queryEmbedding, d.Node.Embedding)
+                : 0;
+            return Score(ns, d.Node, similarity, now, linkedOwners, false, 1.0, lexical.GetValueOrDefault(d.Node.Id))
+                with { DeadEndWarning = true };
+        }).ToList();
+
+        var warningIds = warnings.Select(w => w.Node.Id).ToHashSet();
         var ranked = scored
+            .Where(s => !warningIds.Contains(s.Node.Id))
             .OrderByDescending(s => s.FinalScore)
             .ThenByDescending(s => s.Node.LastAccessedAt)
-            .Take(topK)
+            .Take(topK - warnings.Count)
             .ToList();
 
-        ranked = FlagWeakMatches(ranked);
+        // Warnings are never weak (the query named them), but their
+        // similarity still sets the bar the other results are judged against.
+        var best = warnings.Concat(ranked).Select(s => s.Similarity).DefaultIfEmpty(0).Max();
+        ranked = [.. warnings, .. FlagWeakMatches(ranked, best)];
 
         foreach (var item in ranked)
         {
@@ -440,18 +501,67 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         return ranked;
     }
 
-    private List<ScoredMemory> FlagWeakMatches(List<ScoredMemory> ranked)
+    private ScoredMemory Score(
+        Namespace ns,
+        MemoryNode node,
+        double similarity,
+        DateTimeOffset now,
+        IReadOnlySet<string> linkedOwners,
+        bool reinstate,
+        double lifecycleWeight,
+        Retrieval.LexicalMatch? lexical = null)
+    {
+        var affinity = NamespaceAffinityScorer.Score(ns, node.Namespace, linkedOwners);
+        var trustWeight = node.Trust == MemoryTrust.Candidate ? _recall.CandidateWeight : 1.0;
+        var experienceWeight = ExperienceWeight(node);
+        var lexicalScore = lexical?.Score ?? 0;
+        var lexicalWeight = 1.0 + (_recall.LexicalMaxBoost - 1.0) * lexicalScore;
+        var weight = _decay.Weight(node, now);
+        return new ScoredMemory(
+            node, similarity, weight, affinity,
+            similarity * weight * affinity * lifecycleWeight * trustWeight * experienceWeight * lexicalWeight,
+            LifecycleWeight: lifecycleWeight,
+            TrustWeight: trustWeight,
+            ReinstateSuggested: reinstate,
+            ExperienceWeight: experienceWeight,
+            LexicalScore: lexicalScore,
+            LexicalWeight: lexicalWeight,
+            LexicalMatch: lexical?.Strong == true);
+    }
+
+    /// <summary>
+    /// A success ranks higher the harder it was won; a pivot gets half that
+    /// lift. Dead ends are not amplified: they surface through the keyword
+    /// warnings instead, and a big multiplier would push them over answers.
+    /// </summary>
+    private double ExperienceWeight(MemoryNode node)
+    {
+        if (node.Effort is not { } effort || effort <= Experience.MinEffort)
+            return 1.0;
+
+        var share = (double)(effort - Experience.MinEffort) / (Experience.MaxEffort - Experience.MinEffort);
+        return node.Outcome switch
+        {
+            ExperienceOutcome.Succeeded => 1.0 + (_recall.ExperienceMaxBoost - 1.0) * share,
+            ExperienceOutcome.Pivoted => 1.0 + (_recall.ExperienceMaxBoost - 1.0) * share / 2,
+            _ => 1.0,
+        };
+    }
+
+    private List<ScoredMemory> FlagWeakMatches(List<ScoredMemory> ranked, double best)
     {
         if (ranked.Count == 0)
             return ranked;
 
-        var best = ranked.Max(s => s.Similarity);
         var relativeFloor = _recall.WeakRelativeToTop > 0 ? best * _recall.WeakRelativeToTop : 0;
 
         return ranked
             .Select(s => s with
             {
-                WeakMatch = s.Similarity < _recall.WeakSimilarity || s.Similarity < relativeFloor,
+                // Containing every distinctive query term makes a memory an
+                // answer even when the embedding scores it low.
+                WeakMatch = !s.LexicalMatch
+                    && (s.Similarity < _recall.WeakSimilarity || s.Similarity < relativeFloor),
             })
             .ToList();
     }
@@ -751,34 +861,39 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             .ToList();
     }
 
-    private async ValueTask<IReadOnlyList<(MemoryNode Node, double Similarity)>> SearchHistoryAsync(
+    /// <summary>The memories of <paramref name="candidates"/> that were current at <paramref name="asOf"/>.</summary>
+    private async ValueTask<IReadOnlyList<MemoryNode>> ValidAtAsync(
         IReadOnlyList<MemoryNode> candidates,
-        float[] queryEmbedding,
-        int topK,
         DateTimeOffset asOf,
         CancellationToken ct)
     {
-        var results = new List<(MemoryNode Node, double Similarity)>();
+        var results = new List<MemoryNode>();
         foreach (var node in candidates)
         {
             ct.ThrowIfCancellationRequested();
 
-            // Vectors from a different embedding model live in an incompatible
-            // space; skip them rather than return nonsense similarities. A
-            // forgotten tombstone has no vector at all.
-            if (node.Status == MemoryStatus.Forgotten || node.Embedding.Length != queryEmbedding.Length)
+            // A forgotten tombstone has no statement or vector left to match.
+            if (node.Status == MemoryStatus.Forgotten)
                 continue;
-            if (!await WasValidAtAsync(node, asOf, ct))
-                continue;
-
-            results.Add((node, HashingEmbeddingService.CosineSimilarity(queryEmbedding, node.Embedding)));
+            if (await WasValidAtAsync(node, asOf, ct))
+                results.Add(node);
         }
 
-        return results
+        return results;
+    }
+
+    private static List<(MemoryNode Node, double Similarity)> RankByCosine(
+        IReadOnlyList<MemoryNode> candidates,
+        float[] queryEmbedding,
+        int topK) =>
+        candidates
+            // Vectors from a different embedding model live in an incompatible
+            // space; skip them rather than return nonsense similarities.
+            .Where(n => n.Embedding.Length == queryEmbedding.Length)
+            .Select(n => (Node: n, Similarity: HashingEmbeddingService.CosineSimilarity(queryEmbedding, n.Embedding)))
             .OrderByDescending(r => r.Similarity)
             .Take(Math.Max(0, topK))
             .ToList();
-    }
 
     private async ValueTask<bool> WasValidAtAsync(MemoryNode node, DateTimeOffset asOf, CancellationToken ct)
     {
