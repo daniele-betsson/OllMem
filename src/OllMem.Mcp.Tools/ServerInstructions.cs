@@ -42,6 +42,11 @@ public static class ServerInstructions
         Labels: pass project (e.g. the repository name) and tags to remember; recall with project to focus on
         one project's memories plus general ones with no project.
 
+        Projects and skills: once per project, ollmem_set_project declares its work-type domains (e.g. csharp,
+        docker); recall with domain then reaches every project declaring it. Lessons and dead ends recorded two
+        or more times in a domain compile into a skill: ollmem_compile_skill previews it (read-only), and when
+        the briefing lists one as ready, tell the user; only they install it, with `ollmem-mcp skills compile`.
+
         When memory is wrong or unwanted: "stop bringing X up" means ollmem_deprioritise (with reinstateHints
         for what should bring it back); "X is out of date" means ollmem_archive; ollmem_forget erases for good
         and needs confirm=true, so use it only when the user wants something gone. ollmem_suppress hides a whole

@@ -13,7 +13,8 @@ using Microsoft.Extensions.Logging;
 // agent's portable memory with zero custom integration code.
 //
 // `ollmem-mcp trust ...` instead runs the person-only trust commands against the
-// same store, configured by the same environment variables. `ollmem-mcp hook
+// same store, configured by the same environment variables, and `ollmem-mcp
+// skills ...` the person-only skill compiler (preview, diff, compile, bless). `ollmem-mcp hook
 // <event> [--client claude|cursor|copilot|gemini]` runs a coding agent's hook
 // against that store too, and `ollmem-mcp install-hooks [--client ...]` adds
 // those hooks to that agent's hook configuration. `ollmem-mcp export|import|
@@ -36,7 +37,8 @@ if (mode == "install-hooks")
 if (mode == "migrate")
     return await RunMigrateAsync(args[1..]);
 
-var trustMode = mode == "trust";
+// `skills` is a person's command like `trust`: same store, a terminal, a typed confirmation.
+var trustMode = mode is "trust" or "skills";
 var portabilityMode = mode is "export" or "import" or "keygen";
 var hookMode = mode == "hook";
 var hookEvent = hookMode && args.Length > 1 ? args[1] : null;
@@ -73,13 +75,16 @@ AddModelsAndMemory(builder.Services, modelsEnabled: !readOnlyHook);
 if (trustMode)
 {
     using var host = builder.Build();
-    var command = new OllMem.Core.Administration.TrustCommand(
-        host.Services.GetRequiredService<OllMem.Core.Abstractions.IMemoryEngine>(),
-        host.Services.GetRequiredService<OllMem.Core.Abstractions.IVectorStore>(),
-        Console.In,
-        Console.Out,
-        interactive: !Console.IsInputRedirected && !Console.IsOutputRedirected);
-    var exitCode = await command.RunAsync(args[1..]);
+    var engine = host.Services.GetRequiredService<OllMem.Core.Abstractions.IMemoryEngine>();
+    var store = host.Services.GetRequiredService<OllMem.Core.Abstractions.IVectorStore>();
+    var interactive = !Console.IsInputRedirected && !Console.IsOutputRedirected;
+    var exitCode = mode == "skills"
+        ? await new OllMem.Core.Administration.SkillsCommand(
+                engine, store, Console.In, Console.Out, interactive,
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            .RunAsync(args[1..])
+        : await new OllMem.Core.Administration.TrustCommand(engine, store, Console.In, Console.Out, interactive)
+            .RunAsync(args[1..]);
 
     // Let a git-backed store commit what the command changed before exiting.
     await host.StopAsync();

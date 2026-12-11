@@ -97,8 +97,8 @@ v1.MapPost("/remember", async (RememberRequest req, HttpContext ctx, IMemoryEngi
     }
 
     var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
-    var result = await engine.RememberAsync(ns, req.Statement, edge, labels, ct);
-    return Results.Ok(RememberResponse.From(result));
+    return await BadInputAs400(async () =>
+        RememberResponse.From(await engine.RememberAsync(ns, req.Statement, edge, labels, ct)));
 });
 
 // Auto-extract facts from a transcript and store them (REQ-2.1).
@@ -108,9 +108,12 @@ v1.MapPost("/extract", async (ExtractRequest req, HttpContext ctx, IMemoryEngine
         return Results.BadRequest(new { error });
 
     var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
-    var results = await engine.ExtractAndStoreAsync(ns, req.Transcript, labels, ct);
-    var payload = results.Select(RememberResponse.From).ToList();
-    return Results.Ok(new { count = payload.Count, memories = payload });
+    return await BadInputAs400(async () =>
+    {
+        var payload = (await engine.ExtractAndStoreAsync(ns, req.Transcript, labels, ct))
+            .Select(RememberResponse.From).ToList();
+        return new { count = payload.Count, memories = payload };
+    });
 });
 
 // Store a document as linked chunks under doc:<slug>.
@@ -141,12 +144,12 @@ v1.MapPost("/recall", async (RecallRequest req, HttpContext ctx, IMemoryEngine e
     if (req.MinSimilarity is < 0 or > 1)
         return Results.BadRequest(new { error = "minSimilarity must be within [0, 1]" });
 
-    var filter = req.Project is null && req.Tags is null && !req.StrictProject
+    var filter = req.Project is null && req.Tags is null && req.Domain is null && !req.StrictProject
         ? null
-        : new RecallFilter(req.Project, req.Tags, req.StrictProject);
-    var results = await engine.RecallAsync(
-        ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, filter, ct);
-    return Results.Ok(results.Select(ScoredMemoryDto.From).ToList());
+        : new RecallFilter(req.Project, req.Tags, req.StrictProject, req.Domain);
+    return await BadInputAs400(async () => (await engine.RecallAsync(
+            ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, filter, ct))
+        .Select(ScoredMemoryDto.From).ToList());
 });
 
 // One memory by id, whatever its status, with its supersession neighbours.
@@ -324,6 +327,46 @@ v1.MapGet("/briefing", async (string? owner, string? project, HttpContext ctx, I
 
     return await BadInputAs400(async () =>
         BriefingDto.From(await engine.BriefingAsync(ns.Owner, project, null, !IsSigned(ctx), ct)));
+});
+
+// Project profiles (roadmap 3.5): the domains a project declares.
+v1.MapPut("/projects/{name}", async (string name, SetProjectRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(req, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    return await BadInputAs400(async () =>
+    {
+        var result = await engine.SetProjectAsync(ns, name, req.Domains, req.Stack, ct);
+        return new
+        {
+            project = ProjectProfileDto.From(result.Profile),
+            domainsOutcome = result.Domains.Outcome.ToString(),
+            stackOutcome = result.Stack?.Outcome.ToString(),
+        };
+    });
+});
+
+v1.MapGet("/projects", async (string? owner, string? domain, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    return await BadInputAs400(async () =>
+        (await engine.ListProjectsAsync(ns.Owner, domain, !IsSigned(ctx), ct)).Select(ProjectProfileDto.From).ToList());
+});
+
+// A compiled skill preview (roadmap 5.1). Read-only: installing a skill is a
+// person's act, done with `ollmem-mcp skills compile`, so there is no write route.
+v1.MapGet("/skills/{domain}", async (string domain, string? owner, int? minSupport, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    return await BadInputAs400(async () => SkillDraftDto.From(await engine.CompileSkillAsync(
+        ns.Owner, domain,
+        new OllMem.Core.Skills.SkillOptions { MinSupport = minSupport ?? OllMem.Core.Skills.SkillOptions.Default.MinSupport },
+        !IsSigned(ctx), ct)));
 });
 
 // Counts by status for every namespace of an owner.

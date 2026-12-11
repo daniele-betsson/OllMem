@@ -59,12 +59,15 @@ public sealed partial class OllMemMemoryEngine
         var changes = all
             .Where(n => n.Status == MemoryStatus.Superseded && n.RetiredAt >= since && Shown(n) && InProject(n))
             .OrderByDescending(n => n.RetiredAt)
-            .Take(options.ChangeLimit)
             .Select(n =>
             {
                 var successor = n.SupersededBy is { } id && byId.TryGetValue(id, out var s) && Shown(s) ? s : null;
                 return new BriefingChange(n, successor, n.RetiredAt!.Value);
             })
+            // A dead end or outcome recorded again is a recurrence, not a
+            // change: nothing the agent believed is different.
+            .Where(c => c.Current is null || !IsRecurrence(c.Previous, c.Current))
+            .Take(options.ChangeLimit)
             .ToList();
 
         var staleBefore = now.AddDays(-options.StaleAfterDays);
@@ -90,6 +93,19 @@ public sealed partial class OllMemMemoryEngine
             candidates.Where(n => !listed.Contains(n.Id)).OrderByDescending(n => n.CreatedAt).Take(options.CandidateLimit).ToList(),
             candidates.Count,
             suppressions,
-            options);
+            options,
+            options.SkillSuggestionLimit > 0
+                ? SuggestSkills(all, projectKey, suppressions).Take(options.SkillSuggestionLimit).ToList()
+                : []);
     }
+
+    /// <summary>
+    /// Whether <paramref name="later"/> records the same dead end or outcome as
+    /// <paramref name="earlier"/> again (see <see cref="Experience.RecurrenceWindow"/>).
+    /// </summary>
+    internal static bool IsRecurrence(MemoryNode earlier, MemoryNode later) =>
+        earlier.Outcome != ExperienceOutcome.None &&
+        earlier.Outcome == later.Outcome &&
+        earlier.Edge.RelationKey == later.Edge.RelationKey &&
+        string.Equals(earlier.Edge.Object, later.Edge.Object, StringComparison.OrdinalIgnoreCase);
 }

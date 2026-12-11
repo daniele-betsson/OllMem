@@ -20,6 +20,9 @@ public sealed record BriefingOptions
     public int StaleLimit { get; init; } = 5;
     public int CandidateLimit { get; init; } = 5;
 
+    /// <summary>How many compilable skills to suggest; 0 leaves the section out.</summary>
+    public int SkillSuggestionLimit { get; init; } = 5;
+
     public static readonly BriefingOptions Default = new();
 }
 
@@ -36,6 +39,11 @@ public sealed record BriefingChange(MemoryNode Previous, MemoryNode? Current, Da
 /// </param>
 /// <param name="StaleCount">How many memories are stale in all; <paramref name="Stale"/> holds the oldest.</param>
 /// <param name="CandidateCount">How many current candidates await a person's confirmation in all.</param>
+/// <param name="SkillSuggestions">
+/// Domains (of the project, or every declared domain) whose recurring lessons
+/// and dead ends would compile into a skill. Suggested, never loaded: a person
+/// writes a skill with <c>ollmem-mcp skills compile</c>.
+/// </param>
 public sealed record Briefing(
     string Owner,
     string? Project,
@@ -49,11 +57,14 @@ public sealed record Briefing(
     IReadOnlyList<MemoryNode> Candidates,
     int CandidateCount,
     IReadOnlyList<TopicSuppression> Suppressions,
-    BriefingOptions Options)
+    BriefingOptions Options,
+    IReadOnlyList<Skills.SkillSuggestion>? SkillSuggestions = null)
 {
+    public IReadOnlyList<Skills.SkillSuggestion> SkillSuggestions { get; init; } = SkillSuggestions ?? [];
+
     public bool IsEmpty =>
         DeadEnds.Count == 0 && Preferences.Count == 0 && ProjectFacts.Count == 0 && RecentChanges.Count == 0 &&
-        StaleCount == 0 && CandidateCount == 0 && Suppressions.Count == 0;
+        StaleCount == 0 && CandidateCount == 0 && Suppressions.Count == 0 && this.SkillSuggestions.Count == 0;
 
     private const int SnippetLength = 160;
 
@@ -99,6 +110,13 @@ public sealed record Briefing(
                 sb.Append(title).Append(": all shown above.\n");
             else
                 Section(sb, title, Candidates, n => Snippet(n.Statement));
+        }
+
+        if (SkillSuggestions.Count > 0)
+        {
+            Section(sb,
+                "Skills ready to compile (the user reviews and writes one with `ollmem-mcp skills compile <domain>`)",
+                SkillSuggestions, s => $"{s.Domain}: {s.RuleCount} rule(s) from {s.SourceCount} memories, as {s.Name}");
         }
 
         if (Suppressions.Count > 0)

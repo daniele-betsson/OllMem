@@ -234,6 +234,9 @@ curl -s -X POST $BASE/v1/recall -H 'Content-Type: application/json' -d '{
   because those are usually general preferences and lessons that apply
   everywhere. Add `"strictProject":true` to leave the unlabelled ones out.
 - `tags` returns memories carrying at least one of the given tags.
+- `domain` returns memories of every project whose profile declares that
+  domain, and memories tagged with it (plus, unless `strictProject`, those with
+  no project). See [Projects and domains](#projects-and-domains).
 
 Change a memory's labels later without re-embedding it:
 
@@ -294,12 +297,17 @@ curl -s -X POST $BASE/v1/abandoned/check -H 'Content-Type: application/json' \
 Both are ordinary memories with a real triple, so history, supersession,
 labels, sync and forget all apply:
 
-- A dead end is `(approach, abandoned_because, reason)`. Logging the same
-  approach with the same reason refreshes it (and can add the effort or what
-  worked instead); a new reason supersedes the old one.
+- A dead end is `(approach, abandoned_because, reason)`. A new reason
+  supersedes the old one.
 - An outcome is `(task, outcome, succeeded|pivoted|abandoned)`: one current
   outcome per task, so a task that was abandoned and later succeeded stops
   being a dead end. An abandoned outcome needs a `summary` saying why.
+- Recording the same dead end or outcome again within 10 minutes counts as
+  the same occurrence (a retried call): it refreshes the record and can add
+  the effort, lesson or what worked instead. Recorded again later, it
+  happened again: the new record supersedes the old one, which keeps its own
+  lesson in history, and the skill compiler counts both. The briefing doesn't
+  list a repeat under recent changes, since nothing changed.
 - Matching is a **keyword pass**, not an embedding search, so it takes
   milliseconds. The approach's distinctive words (three letters or more,
   common words dropped) must be at least half present in the text to match;
@@ -328,10 +336,78 @@ curl -s "$BASE/v1/briefing?owner=demo&project=ollmem"
 It returns the relevant dead ends, the user's top preferences, the project's
 current facts (without a project: agent lessons that belong to no project),
 what changed in the last 7 days, memories unused for 90+ days, candidates
-awaiting confirmation and suppressed topics. `text` holds the same as one
+awaiting confirmation, suppressed topics and the domains whose lessons are ready
+to [compile into a skill](#skills-compiled-from-memory). `text` holds the same as one
 compact block of a few hundred tokens, the form the Claude Code session-start
 hook injects. Session memories, rejected memories and suppressed topics stay
 out, and reading the briefing does not count as using a memory.
+
+## Projects and domains
+
+A project can declare the kinds of work it involves (its *domains*, such as
+`rust`, `docker` or `python`) and its stack. Recall filtered by a domain then
+reaches every project that declares it, so a lesson learned in one Docker
+project turns up in the next:
+
+```bash
+curl -s -X PUT $BASE/v1/projects/inference -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"agent","scopeId":"claude-code",
+  "domains":["docker","py"],"stack":"Python 3.13, FastAPI"
+}'
+curl -s "$BASE/v1/projects?owner=demo&domain=docker"
+curl -s -X POST $BASE/v1/recall -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"agent","scopeId":"claude-code","query":"image size","domain":"docker"
+}'
+```
+
+Domains are lower-cased and common short forms are resolved: `py` is
+`python`, `k8s` is `kubernetes`, `ts` is `typescript`, `C#` is `csharp` and
+`.NET` is `dotnet`. A profile is stored as two ordinary memories, the triples
+`(project:inference, works_in_domains, "docker, python")` and
+`(project:inference, uses_stack, ...)`. That means every storage backend, sync,
+export and history keeps them, and declaring the project again replaces the old
+profile. A memory doesn't need a profile to belong to a domain: tagging it with
+the domain name also counts.
+
+## Skills compiled from memory
+
+Lessons and dead ends that keep coming up in a domain can become a Claude Code
+**skill**, a `SKILL.md` an agent loads when it works in that domain. Every rule
+in the skill cites the memories behind it.
+
+- **What counts:** only memories a person stands behind, meaning accepted,
+  active and durable ones (not session memories, candidates, deprioritised
+  memories or suppressed topics). They must belong to a project that declares
+  the domain, or carry the domain as a tag. Dead ends become **Avoid** rules.
+  The lessons of work that succeeded or pivoted, and memories tagged `lesson`,
+  become **Prefer** rules.
+- **Recurrence:** a rule needs at least two recordings. Those can be memories
+  that say the same thing (similar stored embeddings or mostly the same words,
+  so paraphrases count), or the same dead end or outcome recorded again
+  later (more than 10 minutes after the last time). One memory a
+  person **blesses** becomes a rule on its own.
+- **Only a person installs it.** Agents can preview a skill
+  (`ollmem_compile_skill`, `GET /v1/skills/<domain>?owner=...`), and the
+  briefing tells them when one is ready. Writing the file and blessing are
+  terminal commands that need you to type a confirmation, like `trust`:
+
+```bash
+ollmem-mcp skills list --owner <owner>            # each declared domain and how many rules it would hold
+ollmem-mcp skills preview docker --owner <owner>  # the SKILL.md, written nowhere
+ollmem-mcp skills diff docker --owner <owner>     # what would change in the installed skill
+ollmem-mcp skills compile docker --owner <owner>  # shows the diff; type the domain to write it
+ollmem-mcp skills bless <id>                      # type the last 6 characters of the id
+ollmem-mcp skills unbless <id>
+```
+
+The skill is written to `~/.claude/skills/ollmem-<domain>/SKILL.md`; pass
+`--dir` to write it somewhere else, and `--min-support <n>` to change how many
+recordings a rule needs. Compiling is deterministic, so recompiling unchanged
+memories changes nothing. `compile` refuses to overwrite a `SKILL.md` that
+OllMem didn't generate. It warns before replacing one that was edited by hand,
+which it can tell from a digest in the generated file. A bless is the reserved
+tag `skill:blessed`: no API call or MCP tool can set or remove it, and a retag
+keeps it.
 
 ## Agent hooks
 
@@ -701,6 +777,9 @@ chain visibly.
 | `POST /v1/outcomes` | Record how work ended (`task`, `outcome`, optional `effort`, `summary`, `lesson`) |
 | `POST /v1/abandoned/check` | Check text against the known dead ends (keyword match) |
 | `GET  /v1/briefing` | The start-of-session briefing for an owner, optionally a `project` |
+| `PUT  /v1/projects/{name}` | Declare a project's `domains` (and optional `stack`) |
+| `GET  /v1/projects` | The declared project profiles of an owner, optionally only one `domain`'s |
+| `GET  /v1/skills/{domain}` | Preview the skill a domain compiles to (read-only; `minSupport` optional) |
 | `GET  /v1/graph` | Dump the graph (+ owner links) — all namespaces, or one via owner/scope/scopeId |
 | `GET  /graph` | Interactive graph visualizer in the browser |
 | `GET  /v1/audit` | Read + verify the audit log |
@@ -724,7 +803,7 @@ Gemini CLI and Codex; the same tools are also served over HTTP at `/mcp` (see
 |------|-----------------------------------|
 | `ollmem_remember` | Save one fact (optionally with `project` and `tags`) |
 | `ollmem_extract` | Save all facts from a conversation (they start as unconfirmed candidates) |
-| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `project`/`tags` filter, `compact` returns ids and snippets only); matching dead ends come first |
+| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `project`/`tags`/`domain` filter, `compact` returns ids and snippets only); matching dead ends come first |
 | `ollmem_briefing` | Everything worth knowing at the start of a session, in one compact block |
 | `ollmem_log_abandoned` | Record an approach that failed, why, and what worked instead |
 | `ollmem_record_outcome` | Record how a piece of work ended, with an effort score |
@@ -747,9 +826,14 @@ Gemini CLI and Codex; the same tools are also served over HTTP at `/mcp` (see
 | `ollmem_linked_owners` | List every owner id linked to one |
 | `ollmem_remember_document` | Store a document as linked chunks |
 | `ollmem_why` | Why a memory was recalled, with its score breakdown |
+| `ollmem_set_project` | Declare a project's domains and stack |
+| `ollmem_projects` | List the declared project profiles, optionally for one domain |
+| `ollmem_compile_skill` | Preview the skill a domain's recurring lessons compile to (writes nothing) |
 
-There are deliberately no tools for trust: confirming or rejecting a memory is
-done by a person with `ollmem-mcp trust` (see [Trust](#trust-which-memories-a-person-stands-behind)).
+There are deliberately no tools for trust, for installing a skill or for
+blessing a memory: a person does those with `ollmem-mcp trust` and
+`ollmem-mcp skills` (see [Trust](#trust-which-memories-a-person-stands-behind)
+and [Skills](#skills-compiled-from-memory)).
 
 For Claude Desktop, add this to `claude_desktop_config.json`:
 

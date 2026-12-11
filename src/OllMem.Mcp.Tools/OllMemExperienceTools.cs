@@ -128,6 +128,13 @@ public static partial class OllMemMemoryTools
             candidateCount = briefing.CandidateCount,
             candidates = briefing.Candidates.Select(ToMemory),
             suppressions = briefing.Suppressions.Select(s => s.Topic),
+            skillSuggestions = briefing.SkillSuggestions.Select(s => new
+            {
+                domain = s.Domain,
+                name = s.Name,
+                ruleCount = s.RuleCount,
+                sourceCount = s.SourceCount,
+            }),
         });
     }
 }

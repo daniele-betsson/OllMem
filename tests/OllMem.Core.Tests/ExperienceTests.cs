@@ -53,6 +53,55 @@ public class ExperienceTests
     }
 
     [Fact]
+    public async Task The_same_dead_end_or_outcome_recorded_again_later_is_a_recurrence_kept_in_history()
+    {
+        var (engine, clock, audit) = EngineFactory.Create();
+        var first = await engine.RecordOutcomeAsync(
+            Agent, "shrink the image", ExperienceOutcome.Succeeded, 3, lesson: "multi-stage builds");
+
+        // Inside the window it is the same occurrence (a retried call).
+        clock.Advance(Experience.RecurrenceWindow - TimeSpan.FromSeconds(1));
+        var retry = await engine.RecordOutcomeAsync(
+            Agent, "shrink the image", ExperienceOutcome.Succeeded, 3, lesson: "multi-stage builds");
+        Assert.Equal(RememberOutcome.Refreshed, retry.Outcome);
+        Assert.Equal(first.Node.Id, retry.Node.Id);
+
+        // Later, it happened again: a new version, the earlier lesson kept.
+        clock.Advance(TimeSpan.FromDays(2));
+        var again = await engine.RecordOutcomeAsync(
+            Agent, "shrink the image", ExperienceOutcome.Succeeded, 2, lesson: "copy only the venv");
+        Assert.Equal(RememberOutcome.Superseded, again.Outcome);
+        Assert.Equal(first.Node.Id, again.SupersededId);
+        Assert.Equal("copy only the venv", again.Node.Lesson);
+        Assert.Contains("Lesson: copy only the venv", again.Node.Statement, StringComparison.OrdinalIgnoreCase);
+
+        var history = await engine.HistoryAsync(Agent, "shrink the image", Experience.OutcomePredicate);
+        Assert.Equal(["multi-stage builds", "copy only the venv"], history.Select(v => v.Node.Lesson));
+        Assert.Contains(await audit.ReadAsync(), e => e.Detail.Contains("(recorded again)"));
+
+        // The same for a dead end.
+        var deadEnd = await engine.LogAbandonedAsync(Agent, "redis cluster on k8s", "split brain");
+        clock.Advance(TimeSpan.FromDays(1));
+        var repeated = await engine.LogAbandonedAsync(Agent, "redis cluster on k8s", "split brain");
+        Assert.Equal(RememberOutcome.Superseded, repeated.Outcome);
+        Assert.Equal(deadEnd.Node.Id, repeated.SupersededId);
+        Assert.Single(await engine.CheckAbandonedAsync("owner1", "redis cluster"));
+    }
+
+    [Fact]
+    public async Task A_plain_fact_stated_again_later_still_refreshes()
+    {
+        var (engine, clock, _) = EngineFactory.Create();
+        var edge = GraphEdge.Create("user", "prefers_package_manager", "bun");
+        var first = await engine.RememberAsync(Agent, "The user prefers bun.", edge);
+        clock.Advance(TimeSpan.FromDays(30));
+
+        var again = await engine.RememberAsync(Agent, "The user prefers bun.", edge);
+        Assert.Equal(RememberOutcome.Refreshed, again.Outcome);
+        Assert.Equal(first.Node.Id, again.Node.Id);
+    }
+
+    [Fact]
     public async Task Experience_writes_bypass_semantic_reconciliation()
     {
         // A reconciler that calls everything a duplicate would fold a plain

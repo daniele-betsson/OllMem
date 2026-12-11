@@ -69,6 +69,45 @@ public sealed record RecallRequest : ScopedRequest
 
     /// <summary>Only memories carrying at least one of these tags.</summary>
     public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>
+    /// A work-type domain: memories of every project declaring it, or tagged
+    /// with it, plus (unless StrictProject) those with no project.
+    /// </summary>
+    public string? Domain { get; init; }
+}
+
+/// <summary>Declare a project's domains (and stack) in a namespace.</summary>
+public sealed record SetProjectRequest : ScopedRequest
+{
+    public IReadOnlyList<string> Domains { get; init; } = [];
+    public string? Stack { get; init; }
+}
+
+public sealed record ProjectProfileDto(
+    string Name, IReadOnlyList<string> Domains, string? Stack, DateTimeOffset UpdatedAt, IReadOnlyList<Guid> MemoryIds)
+{
+    public static ProjectProfileDto From(ProjectProfile p) =>
+        new(p.Name, p.Domains, p.Stack, p.UpdatedAt, p.Memories.Select(m => m.Id).ToList());
+}
+
+public sealed record SkillRuleDto(
+    string Kind, string Text, string? Reason, string? Instead, string? Context,
+    int Support, bool Blessed, int? Effort, IReadOnlyList<Guid> Sources)
+{
+    public static SkillRuleDto From(OllMem.Core.Skills.SkillRule r) => new(
+        r.Kind.ToString(), r.Text, r.Reason, r.Instead, r.Context, r.Support, r.Blessed, r.Effort,
+        r.Sources.Select(s => s.Id).ToList());
+}
+
+/// <summary>A compiled skill preview. Nothing is written; a person installs it with the CLI.</summary>
+public sealed record SkillDraftDto(
+    string Domain, string Name, string Description, IReadOnlyList<string> Projects, int EvidenceCount,
+    IReadOnlyList<SkillRuleDto> Rules, IReadOnlyList<SkillRuleDto> BelowThreshold, string Markdown)
+{
+    public static SkillDraftDto From(OllMem.Core.Skills.SkillDraft d) => new(
+        d.Domain, d.Name, d.Description, d.Projects, d.EvidenceCount,
+        d.Rules.Select(SkillRuleDto.From).ToList(), d.BelowThreshold.Select(SkillRuleDto.From).ToList(), d.Markdown);
 }
 
 /// <summary>Body of the per-memory lifecycle and label calls.</summary>
@@ -161,6 +200,7 @@ public sealed record BriefingDto(
     IReadOnlyList<MemoryDto> Candidates,
     int CandidateCount,
     IReadOnlyList<string> Suppressions,
+    IReadOnlyList<OllMem.Core.Skills.SkillSuggestion> SkillSuggestions,
     string Text)
 {
     public static BriefingDto From(Briefing b) => new(
@@ -175,6 +215,7 @@ public sealed record BriefingDto(
         b.Candidates.Select(MemoryDto.From).ToList(),
         b.CandidateCount,
         b.Suppressions.Select(s => s.Topic).ToList(),
+        b.SkillSuggestions,
         b.ToText());
 }
 

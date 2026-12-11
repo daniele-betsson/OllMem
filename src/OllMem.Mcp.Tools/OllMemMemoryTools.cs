@@ -114,12 +114,15 @@ public static partial class OllMemMemoryTools
         string? project = null,
         [Description("With project: leave out memories that have no project. Default false.")] bool strictProject = false,
         [Description("Optional tag filter: only memories carrying at least one of these tags.")] string[]? tags = null,
+        [Description("Optional work-type domain, e.g. 'docker': memories of every project declaring it " +
+                     "(ollmem_set_project) or tagged with it, plus memories with no project unless strictProject.")]
+        string? domain = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
-        var filter = project is null && tags is null && !strictProject
+        var filter = project is null && tags is null && domain is null && !strictProject
             ? null
-            : new RecallFilter(project, tags, strictProject);
+            : new RecallFilter(project, tags, strictProject, domain);
         var results = await Run(() => engine.RecallAsync(
             ns, query, Math.Clamp(topK, 1, 100), ParseAsOf(asOf), minSimilarity, filter, ct));
 

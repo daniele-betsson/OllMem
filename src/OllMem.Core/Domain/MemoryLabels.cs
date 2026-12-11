@@ -12,6 +12,34 @@ public static class MemoryLabels
     public const int MaxProjectLength = 200;
     public const int MaxHints = 20;
 
+    /// <summary>
+    /// Tags under this prefix are set only by a person's command (see
+    /// <see cref="BlessedTag"/>); no write or retag call may add or remove them.
+    /// </summary>
+    public const string ReservedPrefix = "skill:";
+
+    /// <summary>
+    /// A person blessed this lesson or dead end: the skill compiler makes it a
+    /// rule without waiting for it to recur.
+    /// </summary>
+    public const string BlessedTag = "skill:blessed";
+
+    public static bool IsReserved(string tag) => tag.StartsWith(ReservedPrefix, StringComparison.Ordinal);
+
+    /// <summary>Refuse caller-supplied tags that only a person's command may set.</summary>
+    public static IReadOnlyList<string> RejectReserved(IReadOnlyList<string> normalizedTags, string name = "tags")
+    {
+        foreach (var tag in normalizedTags)
+        {
+            if (IsReserved(tag))
+                throw new ArgumentException(
+                    $"'{tag}' is reserved: tags starting with '{ReservedPrefix}' are set by a person " +
+                    "with `ollmem-mcp skills bless`, not through the API.", name);
+        }
+
+        return normalizedTags;
+    }
+
     /// <summary>Trim, lower-case and de-duplicate tags; rejects too many or too long.</summary>
     public static IReadOnlyList<string> NormalizeTags(IEnumerable<string>? tags) =>
         NormalizeList(tags, MaxTags, "tags");

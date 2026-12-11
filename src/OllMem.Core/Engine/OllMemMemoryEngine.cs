@@ -147,7 +147,9 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
     private static NormalizedLabels Normalize(WriteLabels? labels) =>
         labels is null
             ? NormalizedLabels.None
-            : new NormalizedLabels(MemoryLabels.NormalizeProject(labels.Project), MemoryLabels.NormalizeTags(labels.Tags));
+            : new NormalizedLabels(
+                MemoryLabels.NormalizeProject(labels.Project),
+                MemoryLabels.RejectReserved(MemoryLabels.NormalizeTags(labels.Tags)));
 
     /// <summary>The trust a new memory starts with, given how it got in.</summary>
     private MemoryTrust DefaultTrust(MemoryProvenance provenance) =>
@@ -196,7 +198,15 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                     if (string.Equals(prev.Edge.Object, edge.Object, StringComparison.OrdinalIgnoreCase))
                     {
                         // Identical assertion: refresh recency instead of duplicating.
-                        return await RefreshAsync(ns, prev, origin, "duplicate fact refreshed", ct);
+                        // A dead end or outcome is an event, not a state: the same
+                        // one recorded again later happened again, so it becomes a
+                        // new version (a recurrence) unless it repeats a record
+                        // made moments ago.
+                        if (origin.Experience is null ||
+                            _clock.GetUtcNow() - prev.CreatedAt < Experience.RecurrenceWindow)
+                            return await RefreshAsync(ns, prev, origin, "duplicate fact refreshed", ct);
+
+                        supersedeReason = "recorded again";
                     }
 
                     superseded = prev;
@@ -360,6 +370,10 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         // explicit link the caller created.
         var linkedOwners = await _ownerLinks.GetLinkedOwnersAsync(ns.Owner, ct);
         var suppressions = await _suppressions.ListAsync(linkedOwners, ct);
+
+        // A domain filter reaches every project whose profile declares it.
+        if (labelFilter.Domain is { } domain)
+            labelFilter = labelFilter with { DomainProjects = ProjectsIn(await ProfilesAsync(linkedOwners, ct), domain) };
 
         // Dead ends the query names come first, found by a keyword pass that
         // needs no embedding. A historical recall answers about the past, so
@@ -582,9 +596,18 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             s.Matches(edge.Subject) || s.Matches(edge.Predicate) || s.Matches(edge.Object));
 
     /// <summary>A recall filter with its labels normalised once.</summary>
-    private sealed record LabelFilter(string? Project, IReadOnlyList<string> Tags, bool StrictProject)
+    /// <param name="DomainProjects">
+    /// The projects that declare <paramref name="Domain"/>, resolved from the
+    /// profiles before the filter is applied.
+    /// </param>
+    private sealed record LabelFilter(
+        string? Project,
+        IReadOnlyList<string> Tags,
+        bool StrictProject,
+        string? Domain = null,
+        IReadOnlySet<string>? DomainProjects = null)
     {
-        public bool IsEmpty => Project is null && Tags.Count == 0 && !StrictProject;
+        public bool IsEmpty => Project is null && Domain is null && Tags.Count == 0 && !StrictProject;
 
         public static LabelFilter From(RecallFilter? filter) =>
             filter is null
@@ -592,13 +615,23 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                 : new LabelFilter(
                     MemoryLabels.NormalizeProject(filter.Project),
                     MemoryLabels.NormalizeTags(filter.Tags),
-                    filter.StrictProject);
+                    filter.StrictProject,
+                    string.IsNullOrWhiteSpace(filter.Domain) ? null : ProjectDomains.NormalizeDomain(filter.Domain));
 
         public bool Matches(MemoryNode node)
         {
-            if (Project is not null)
+            if (Project is not null || Domain is not null)
             {
-                if (node.Project is null ? StrictProject : node.Project != Project)
+                // In scope: the named project, a project declaring the domain,
+                // or a memory tagged with the domain itself. A memory with no
+                // project is a general preference or lesson and stays in unless
+                // the filter is strict.
+                var inScope =
+                    (Project is not null && node.Project == Project) ||
+                    (Domain is not null &&
+                     ((node.Project is not null && DomainProjects?.Contains(node.Project) == true) ||
+                      node.Tags.Contains(Domain)));
+                if (!inScope && (node.Project is not null || StrictProject))
                     return false;
             }
             else if (StrictProject && node.Project is null)

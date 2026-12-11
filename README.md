@@ -103,6 +103,10 @@ For developers:
 - **Reachable from anywhere** — the same MCP tools over HTTP at `/mcp`, behind
   access keys and a built-in OAuth 2.1 sign-in for claude.ai connectors; an
   admin panel at `/admin`; a container image and `docker-compose.yml`.
+- **Lessons become skills** — projects declare their domains (`rust`,
+  `docker`, ...), so lessons learned in one project reach the next, and dead
+  ends and lessons that recur compile into a cited Claude Code `SKILL.md`,
+  which only a person installs (`ollmem-mcp skills compile`).
 - **Movable** — signed export/import bundles and `ollmem-mcp migrate` between
   SQLite, git and Firestore, without ever bringing back an erased memory.
 - **Portable** — HTTP API and an MCP (Model Context Protocol) server; persist

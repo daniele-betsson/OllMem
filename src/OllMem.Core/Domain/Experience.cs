@@ -33,6 +33,15 @@ public static class Experience
     public const int MaxEffort = 5;
     public const int MaxTextLength = 500;
 
+    /// <summary>
+    /// How long after a dead end or outcome is recorded that recording it
+    /// again counts as the same occurrence (a retried call, or a correction
+    /// of effort or lesson) and refreshes it. Later, the same record is a
+    /// recurrence: it supersedes the earlier record, which keeps its own
+    /// lesson in history, and the skill compiler counts each one.
+    /// </summary>
+    public static readonly TimeSpan RecurrenceWindow = TimeSpan.FromMinutes(10);
+
     /// <summary>Rejects an effort outside 1-5; null means not recorded.</summary>
     public static int? ValidateEffort(int? effort) =>
         effort is null or (>= MinEffort and <= MaxEffort)

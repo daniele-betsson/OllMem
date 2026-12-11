@@ -17,8 +17,10 @@ OllMem.sln
 │  │  ├─ Extraction/              RuleBasedFactExtractor (auto fact extraction)
 │  │  ├─ Security/                Ed25519, AES-256-GCM cipher, hash-chained audit
 │  │  ├─ Retrieval/               SoftDecayScorer (decay + recency/usage weight), LexicalIndex (BM25)
-│  ├─ Documents/               DocumentChunker (paragraph, sentence, markdown, fixed)
-│  ├─ Portability/             MemoryBundle + BundleFile (signed export/import)
+│  │  ├─ Documents/               DocumentChunker (paragraph, sentence, markdown, fixed)
+│  │  ├─ Portability/             MemoryBundle + BundleFile (signed export/import)
+│  │  ├─ Skills/                  SkillCompiler (lessons and dead ends → SKILL.md), LineDiff
+│  │  ├─ Administration/          Person-only commands: trust, skills, export/import
 │  │  └─ Engine/                  OllMemMemoryEngine (orchestrator) + NamespaceAffinityScorer
 │  ├─ OllMem.Models.Ollama/        Model backend: local Ollama server (embeddings + extraction)
 │  ├─ OllMem.Storage.Firestore/    Google Cloud Firestore-backed persistent stores (cloud memory)
@@ -29,7 +31,7 @@ OllMem.sln
 │  │                               admin panel at /admin (Admin/, wwwroot/admin.html)
 │  ├─ OllMem.Mcp.Tools/            The ollmem_* MCP tools, shared by stdio and HTTP
 │  └─ OllMem.Mcp/                  Stdio MCP server + person-facing commands (trust,
-│                                  export, import, migrate, hook, install-hooks)
+│                                  skills, export, import, migrate, hook, install-hooks)
 ├─ bench/
 │  └─ OllMem.Bench/                Benchmark harness: drives ollmem-mcp over JSON-RPC
 └─ tests/
@@ -89,7 +91,10 @@ implementations.
 3. **Conflict resolution** (REQ-2.2), in two passes:
    - *Exact relation*: `IGraphStore.FindByRelationAsync` looks up an active
      memory with the same subject+predicate. Same object → the existing
-     memory is refreshed; different object → it is retired. This pass is
+     memory is refreshed, except that an experience record (dead end or
+     outcome) recorded again after `Experience.RecurrenceWindow` (10 minutes)
+     is a recurrence and retires the earlier record (audited as "recorded
+     again"); different object → it is retired. This pass is
      **skipped for a memory saved without a triple**, which gets a synthetic
      `("user", "note")` edge that every other untyped memory in the namespace
      would collide with.
@@ -336,6 +341,66 @@ the title again goes through normal relation conflict resolution slot by slot:
 an identical digest refreshes, a different one supersedes, and chunks past the
 new end are retired explicitly. The header's digest changes with any edit, so
 its chunk count never goes stale.
+
+## Project profiles
+
+`SetProjectAsync` (`Engine/OllMemMemoryEngine.Projects.cs`) stores a project's
+domains as `(project:<name>, works_in_domains, "a, b")` and its stack as
+`(project:<name>, uses_stack, ...)`, labelled with the project and the tag
+`project-profile`. Both go through the ordinary write path as *structural*
+facts. That means they skip semantic reconciliation (two projects' profiles
+read alike), while relation conflict resolution still makes a re-declaration
+refresh or supersede the old one. `Domain/ProjectDomains` normalises domains
+(lower case, separators folded to `-`, aliases such as `py` → `python`) and
+sorts them, so the same set always produces the same object.
+
+No store knows about profiles. A domain-filtered recall reads the current
+profiles of the linked owners once, then resolves the domain to the projects
+that declare it. `LabelFilter` keeps a memory if its project is one of those,
+or if it carries the domain as a tag. A memory with no project stays in unless
+the filter is strict.
+
+## The skill compiler
+
+`CompileSkillAsync` (`Engine/OllMemMemoryEngine.Skills.cs`) is a read: no
+access stats change and nothing is audited. It chooses the evidence, and
+`Skills/SkillCompiler` (pure, so it is unit-tested directly) does the rest:
+
+1. **Evidence:** current memories of the linked owners that are `Active`,
+   `Accepted` and not session-scoped or suppressed, and that belong to the
+   domain (a declaring project, or the domain as a tag). Dead ends become
+   *avoid* evidence. Outcomes that succeeded or pivoted with a lesson, and
+   memories tagged `lesson`, become *prefer* evidence.
+2. **Recurrences:** for an experience memory, each earlier record of the same
+   relation and outcome that it superseded (the chain is walked) counts as
+   another recording. This covers the same dead end or outcome recorded again
+   in one namespace (after the recurrence window, or with a new reason), which
+   supersedes rather than duplicates.
+3. **Clustering:** single-link within each kind. Two memories join when their
+   stored embeddings have a cosine of at least 0.85, or when the Jaccard
+   overlap of their keyword terms (`Experience.Terms` over the approach or the
+   lesson) is at least 0.6. That catches paraphrases the offline embedder
+   scores low. Nothing is embedded again.
+4. **Rules:** a cluster becomes a rule when its total recordings reach
+   `MinSupport` (2), or when a member carries the reserved tag `skill:blessed`.
+   The representative member (blessed, then highest effort, then most
+   recordings, then newest) supplies the text. Rules are ordered by kind,
+   support, effort and text, then capped at `MaxRules`.
+5. **Rendering:** YAML frontmatter (`name: ollmem-<slug>`, a description an
+   agent matches on), a marker comment holding a digest of the body, then
+   numbered rules that cite short ids and a sources table with full ids. The
+   output contains no timestamp, so compiling unchanged memories gives
+   byte-identical output. `SkillCompiler.Inspect` compares the marker's
+   digest with the body, so the CLI can tell a generated file from a
+   handwritten one, and an untouched file from a hand-edited one.
+
+`Administration/SkillsCommand` (`ollmem-mcp skills`) is the only writer. Like
+`TrustCommand`, it needs an interactive terminal and a typed confirmation, and
+it shows a `LineDiff` first. `BlessAsync` is the only way to add or remove
+`skill:blessed`: `MemoryLabels.RejectReserved` refuses `skill:` tags on every
+write and retag path, and a full retag keeps reserved tags. The briefing calls
+the same in-memory compile for each domain of the project (or every declared
+domain) and lists those that would hold rules.
 
 ## Portability
 

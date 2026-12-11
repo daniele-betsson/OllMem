@@ -38,6 +38,8 @@ Technical guides for developers:
 | Back up, restore or move to another backend | [Using OllMem → Backups](user-guide/usage.md#backups-and-moving-between-machines-export-import-migrate) |
 | Store a README or design doc | [Using OllMem → Documents](user-guide/usage.md#documents-v1documents) |
 | Find out why a memory keeps coming up | [Using OllMem → Why](user-guide/usage.md#why-was-this-mentioned-v1memoriesidwhy) |
+| Share lessons between projects of the same kind | [Using OllMem → Projects and domains](user-guide/usage.md#projects-and-domains) |
+| Turn recurring lessons into a Claude Code skill | [Using OllMem → Skills](user-guide/usage.md#skills-compiled-from-memory) |
 | Run OllMem in Docker | [Using OllMem → Container](user-guide/usage.md#running-it-in-a-container) |
 | Measure recall quality | [bench/README.md](../bench/README.md) |
 | Store vectors in pgvector / a graph DB / IPFS | [Extending storage](developer-guide/extending-storage.md) |

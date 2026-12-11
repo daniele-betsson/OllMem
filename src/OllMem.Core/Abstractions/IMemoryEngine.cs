@@ -50,6 +50,12 @@ public sealed record DocumentResult(
     int RetiredChunks,
     IReadOnlyList<RememberResult> Extracted);
 
+/// <summary>What declaring a project's profile did.</summary>
+/// <param name="Profile">The project's profile as it now reads.</param>
+/// <param name="Domains">What storing the domains triple did.</param>
+/// <param name="Stack">What storing the stack triple did; null when no stack was given.</param>
+public sealed record ProjectProfileResult(ProjectProfile Profile, RememberResult Domains, RememberResult? Stack);
+
 /// <summary>Labels attached to memories at write time.</summary>
 /// <param name="Project">The project the memories belong to; null for none.</param>
 /// <param name="Tags">Free-form tags; normalised and de-duplicated.</param>
@@ -62,10 +68,17 @@ public sealed record WriteLabels(string? Project = null, IReadOnlyList<string>? 
 /// </param>
 /// <param name="Tags">Only memories carrying at least one of these tags.</param>
 /// <param name="StrictProject">Exclude memories that have no project.</param>
+/// <param name="Domain">
+/// A work-type domain (e.g. <c>rust</c>): memories of every project whose
+/// profile declares it (see <see cref="IMemoryEngine.SetProjectAsync"/>) and
+/// memories tagged with it, plus, unless <paramref name="StrictProject"/>,
+/// memories with no project. Combines with <paramref name="Project"/> as either.
+/// </param>
 public sealed record RecallFilter(
     string? Project = null,
     IReadOnlyList<string>? Tags = null,
-    bool StrictProject = false);
+    bool StrictProject = false,
+    string? Domain = null);
 
 /// <summary>One memory with everything known about its place in history.</summary>
 /// <param name="Node">The memory itself.</param>
@@ -367,6 +380,53 @@ public interface IMemoryEngine
         BriefingOptions? options = null,
         bool includeLinkedOwners = true,
         CancellationToken ct = default);
+
+    // ---- Project domains and skills -------------------------------------------
+
+    /// <summary>
+    /// Declare the work-type domains a project belongs to (and, optionally, its
+    /// stack), stored as the triples (project:&lt;name&gt;, works_in_domains, ...)
+    /// and (project:&lt;name&gt;, uses_stack, ...). Declaring again supersedes the
+    /// old profile. Domains are normalised and aliases resolved ("py" is "python").
+    /// </summary>
+    ValueTask<ProjectProfileResult> SetProjectAsync(
+        Namespace ns,
+        string name,
+        IReadOnlyList<string> domains,
+        string? stack = null,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// The current project profiles visible to an owner (and its linked
+    /// owners), optionally only those declaring <paramref name="domain"/>.
+    /// </summary>
+    ValueTask<IReadOnlyList<ProjectProfile>> ListProjectsAsync(
+        string owner,
+        string? domain = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Compile a domain's recurring lessons and dead ends into a skill draft
+    /// (<c>SKILL.md</c> text whose every rule cites its memories). Only
+    /// accepted, active, durable memories of projects declaring the domain, or
+    /// tagged with it, count; a rule needs <see cref="Skills.SkillOptions.MinSupport"/>
+    /// recordings unless a person blessed one. A read: nothing is written and
+    /// no access is recorded. Writing the file is a person's act.
+    /// </summary>
+    ValueTask<Skills.SkillDraft> CompileSkillAsync(
+        string owner,
+        string domain,
+        Skills.SkillOptions? options = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// For a person, never exposed to agents: bless (or unbless) an accepted
+    /// lesson or dead end so the skill compiler makes it a rule without
+    /// waiting for it to recur. Stored as the reserved tag <c>skill:blessed</c>.
+    /// </summary>
+    ValueTask<MemoryNode?> BlessAsync(Guid id, bool blessed = true, CancellationToken ct = default);
 
     // ---- Topic suppression ----------------------------------------------------
 

@@ -159,6 +159,9 @@ Rules:
   `Superseded` (it replaced an older fact). A `Refreshed` result is not a
   failure — it means the fact was already on record, possibly in different
   words, since conflicts are detected semantically as well as by triple.
+- Once per project, declare its domains with `ollmem_set_project` (e.g.
+  `ollmem`: `csharp`, `dotnet`, `sqlite`). When the briefing lists a skill as
+  ready to compile, tell the user; never try to install or bless it yourself.
 - Pass `project` (the repository name, e.g. `"ollmem"`) on `ollmem_remember`
   for project-specific facts, and on `ollmem_recall` to focus on that project
   (memories with no project still come back). Leave it off for facts that hold
@@ -213,6 +216,9 @@ twice is harmless; the second run finds nothing left to promote.
 | `ollmem_extract` | Mine a transcript for facts and store them in bulk. |
 | `ollmem_remember_document` | Store a document as chunks under `doc:<slug>`; re-storing the title updates changed chunks. |
 | `ollmem_why` | Why a memory was recalled: each recall that returned it, with rank and score breakdown. |
+| `ollmem_set_project` | Declare a project's work-type domains (and stack); recall with `domain` then reaches every project declaring it. |
+| `ollmem_projects` | List declared project profiles, optionally for one domain. |
+| `ollmem_compile_skill` | Preview (read-only) the `SKILL.md` a domain's recurring lessons and dead ends compile to; only the user installs it with `ollmem-mcp skills compile`. |
 | `ollmem_neighbors` | Traverse the knowledge graph for an entity, optionally filtered by predicate; `asOf` reads the past. |
 | `ollmem_history` | Every version of a relation over time, each with the window it was true for. |
 | `ollmem_consolidate` | Promote a session scope's memories into `agent`/`user` and retire the originals. |

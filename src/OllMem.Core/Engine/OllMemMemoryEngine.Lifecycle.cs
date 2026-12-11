@@ -206,16 +206,21 @@ public sealed partial class OllMemMemoryEngine
         if (node.Status == MemoryStatus.Forgotten)
             throw new InvalidOperationException("A forgotten memory has nothing left to label.");
 
+        // Reserved tags (a person's bless) can't be set or cleared here, and a
+        // full replacement keeps them.
         IReadOnlyList<string> newTags;
         if (tags is not null)
         {
-            newTags = MemoryLabels.NormalizeTags(tags);
+            newTags = MemoryLabels.NormalizeTags(
+                MemoryLabels.RejectReserved(MemoryLabels.NormalizeTags(tags))
+                    .Concat(node.Tags.Where(MemoryLabels.IsReserved)));
         }
         else
         {
-            var removed = MemoryLabels.NormalizeTags(remove);
+            var removed = MemoryLabels.RejectReserved(MemoryLabels.NormalizeTags(remove), nameof(remove));
             newTags = MemoryLabels.NormalizeTags(
-                node.Tags.Concat(MemoryLabels.NormalizeTags(add)).Where(t => !removed.Contains(t)));
+                node.Tags.Concat(MemoryLabels.RejectReserved(MemoryLabels.NormalizeTags(add), nameof(add)))
+                    .Where(t => !removed.Contains(t)));
         }
 
         var newProject = project is null ? node.Project : MemoryLabels.NormalizeProject(project);
