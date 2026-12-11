@@ -802,6 +802,10 @@ merges by memory id:
   embedded with a different model (a different dimension) are embedded again
   (`--reembed` forces it when the dimensions happen to match).
 
+To move a store onto a new embedding model **in place**, without a bundle, use
+`ollmem-mcp reembed [--all] [--dry-run]` (see
+[Configuration → In-process embeddings](configuration.md#in-process-embeddings-no-ollama-needed)).
+
 Every bundle is signed. Without `--key-file` the signature only proves the file
 wasn't changed; with your own key and `--expect-key` on import, it also proves
 the file is yours. A bundle holds memory text in plaintext, like the store's

@@ -23,6 +23,7 @@ OllMem.sln
 │  │  ├─ Administration/          Person-only commands: trust, skills, export/import
 │  │  └─ Engine/                  OllMemMemoryEngine (orchestrator) + NamespaceAffinityScorer
 │  ├─ OllMem.Models.Ollama/        Model backend: local Ollama server (embeddings + extraction)
+│  ├─ OllMem.Models.Onnx/          In-process embeddings on ONNX Runtime (no model server)
 │  ├─ OllMem.Storage.Firestore/    Google Cloud Firestore-backed persistent stores (cloud memory)
 │  ├─ OllMem.Storage.Git/          Git-synced persistent stores (shared memory across machines)
 │  ├─ OllMem.Storage.Sqlite/       SQLite-backed persistent stores
@@ -51,7 +52,7 @@ the stack is untouched.
 
 | Interface | Role | Offline default | Ships in this repo |
 |-----------|------|-----------------|--------------------|
-| `IEmbeddingService` | text → L2-normalised vector | `HashingEmbeddingService` | `OllamaEmbeddingService` |
+| `IEmbeddingService` | text → L2-normalised vector | `HashingEmbeddingService` | `OllamaEmbeddingService`, `OnnxEmbeddingService` |
 | `IFactExtractor` | transcript → candidate facts | `RuleBasedFactExtractor` | `OllamaFactExtractor` |
 | `IFactReconciler` | does a new fact duplicate or contradict an existing one? | `ThresholdFactReconciler` | `OllamaFactReconciler` |
 | `IMemoryConsolidator` | a session's memories → the facts worth keeping | `PassThroughConsolidator` | `OllamaMemoryConsolidator` |
@@ -71,6 +72,7 @@ Composition happens in the hosts (`OllMem.Api/Program.cs`,
 ```csharp
 // Order matters: overrides first, core last.
 builder.Services.AddOllMemGitStorage(...);      // or AddOllMemSqliteStorage(...) / AddOllMemFirestoreStorage(...)
+builder.Services.AddOllMemOnnxEmbeddings(...);  // in-process embeddings, when a model folder is set
 builder.Services.AddOllMemOllamaModels(...);    // model backend
 builder.Services.AddOllMemMemory(o => { ... }); // fills every remaining slot with defaults
 ```
@@ -292,6 +294,11 @@ builder.Services.AddOllMemMemory(o =>
     (Apache-2.0) — default embedding model
   - [llama3.2](https://ollama.com/library/llama3.2) (Llama 3.2 Community
     License) — default extraction model
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT) and
+  [Microsoft.ML.Tokenizers](https://github.com/dotnet/machinelearning) (MIT) —
+  in-process embeddings (`OllMem.Models.Onnx`)
+  - [nomic-embed-text-v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5)
+    (Apache-2.0) — the ONNX export `ollmem-mcp models pull` downloads
 - [BouncyCastle.Cryptography](https://www.bouncycastle.org/) (MIT) — Ed25519
 - [ModelContextProtocol](https://github.com/modelcontextprotocol/csharp-sdk)
   (MIT) — MCP server SDK

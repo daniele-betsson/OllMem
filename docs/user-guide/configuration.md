@@ -198,6 +198,49 @@ name. No code changes. (Want models that aren't served by Ollama at all, like
 a cloud API? That's a small code change — see
 [Extending models](../developer-guide/extending-models.md).)
 
+### In-process embeddings (no Ollama needed)
+
+Some machines can't run Ollama: a managed laptop whose security software
+blocks its model runner, a locked-down server, a container without it. For
+those, OllMem can run the embedding model **inside its own process** through
+[ONNX Runtime](https://onnxruntime.ai): no server, no extra program, no
+network after the one download. It is the same open model Ollama serves as
+`nomic-embed-text` (v1.5), with its query/document prefixes applied.
+
+```bash
+ollmem-mcp models pull                  # int8, 137 MB, into ~/.ollmem/models/nomic-embed-text-v1.5
+ollmem-mcp models pull --variant fp32   # or the full-precision model, 547 MB
+```
+
+The download is pinned to one Hugging Face revision and every file is checked
+against its SHA-256. Then point OllMem at the folder and move your existing
+memories onto the new model:
+
+```bash
+# in ~/.ollmem/ollmem.env (or wherever ollmem-mcp gets its environment)
+OLLMEM_ONNX_MODEL_DIR='/Users/you/.ollmem/models/nomic-embed-text-v1.5'
+OllMem__Onnx__ModelDirectory='/Users/you/.ollmem/models/nomic-embed-text-v1.5'
+```
+
+```bash
+ollmem-mcp reembed --dry-run   # what would change
+ollmem-mcp reembed             # embed memories from other models again
+```
+
+| API setting | MCP variable | Default | What it does |
+|-------------|--------------|---------|--------------|
+| `OllMem:Onnx:ModelDirectory` | `OLLMEM_ONNX_MODEL_DIR` | none (off) | Folder with the model and `vocab.txt`; setting it turns the backend on |
+| `OllMem:Onnx:ModelFile` | `OLLMEM_ONNX_MODEL_FILE` | `model_int8.onnx`, else `model.onnx` | Which model file in that folder |
+| `OllMem:Onnx:IntraOpThreads` | `OLLMEM_ONNX_THREADS` | `0` (ONNX Runtime decides) | Cap the threads one embedding uses |
+| `OllMem:Onnx:MaxTokens` | — | `512` | Longer text is cut |
+
+Only **embeddings** move in-process. Fact extraction, contradiction checks and
+consolidation still use Ollama's chat model when one is reachable, and the
+built-in rules when not. When the model folder is set but the files are
+missing, OllMem uses the next backend (Ollama, then the built-in embedder);
+when a model file won't load, it falls back to the built-in embedder.
+`ollmem_health` shows which one is in use and why under `onnx`.
+
 ### One warning: don't mix embedding models
 
 Meaning-fingerprints from different models don't match each other — like
@@ -210,9 +253,13 @@ With in-RAM storage this never matters. With **persistent storage** it does:
 - **Pin the backend** (`OllMem:Ollama:Enabled` explicitly `true` or `false`)
   so a temporarily-stopped Ollama server can't silently flip you to the
   built-in embedder mid-life of your database.
-- If you **do** switch embedding models, re-feed your facts (run `extract` /
-  `remember` again) or start a fresh database. Only meaning-search is
-  affected — the knowledge graph and audit log work across any switch.
+- If you **do** switch embedding models, run `ollmem-mcp reembed`: it gives
+  every memory whose vector came from a model of another size a vector from
+  the current one, history included (`--all` re-embeds every memory, for two
+  models of the same size; `--dry-run` only counts). Restart running MCP
+  servers afterwards, so none keeps writing with the old model. Only
+  meaning-search is affected — the knowledge graph and audit log work across
+  any switch.
 
 ---
 
@@ -346,7 +393,7 @@ read the same variables as the MCP server, plus:
 | `COPILOT_HOME` | `~/.copilot` | Where `install-hooks --client copilot` writes `hooks/ollmem.json`, and where the Copilot session-end hook finds `session-state/<session>/events.jsonl`. Copilot CLI's own variable |
 
 The session-start and pre-tool-use hooks only read, so they ignore
-`OLLMEM_OLLAMA` (no model is needed) and, on git storage, the remote and sync
+`OLLMEM_OLLAMA` and `OLLMEM_ONNX_MODEL_DIR` (no model is needed) and, on git storage, the remote and sync
 interval: they read the local clone that the MCP server keeps in sync. The
 session-end hook uses the full configuration, so its extraction uses your
 Ollama model and its writes are pushed.

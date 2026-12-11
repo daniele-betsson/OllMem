@@ -58,6 +58,12 @@ ollama pull llama3.2           # reads conversations and finds facts (~2 GB)
 That's it — OllMem finds the Ollama server automatically when it starts. No
 API key, no account, no cost.
 
+**Can't run Ollama?** (Some managed machines block it.) Meaning-search can run
+inside OllMem itself instead: `ollmem-mcp models pull` downloads the same
+embedding model for ONNX Runtime, and `OLLMEM_ONNX_MODEL_DIR` turns it on —
+see [In-process embeddings](configuration.md#in-process-embeddings-no-ollama-needed).
+Fact extraction then uses the built-in rules.
+
 ## 3. Run OllMem
 
 ```bash

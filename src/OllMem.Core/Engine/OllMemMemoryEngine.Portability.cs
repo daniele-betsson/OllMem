@@ -185,6 +185,44 @@ public sealed partial class OllMemMemoryEngine
             superseded, linksAdded, suppressionsAdded, dry);
     }
 
+    public async ValueTask<ReembedResult> ReembedAsync(
+        bool all = false,
+        bool dryRun = false,
+        IProgress<int>? progress = null,
+        CancellationToken ct = default)
+    {
+        // Some embedders (Ollama's) only learn their dimensions from a first
+        // embedding, so ask for one rather than trusting Dimensions up front.
+        var dimensions = (await _embeddings.EmbedAsync("dimensions probe", ct)).Length;
+
+        var nodes = await _vectors.ListAllAsync(ct);
+        var before = new SortedDictionary<int, int>();
+        int scanned = 0, reembedded = 0, kept = 0;
+        foreach (var node in nodes)
+        {
+            if (node.Status == MemoryStatus.Forgotten || string.IsNullOrEmpty(node.Statement))
+                continue;
+
+            scanned++;
+            before[node.Embedding.Length] = before.GetValueOrDefault(node.Embedding.Length) + 1;
+            if (!all && node.Embedding.Length == dimensions)
+            {
+                kept++;
+                continue;
+            }
+
+            reembedded++;
+            if (!dryRun)
+            {
+                var vector = await _embeddings.EmbedAsync(node.Statement, ct);
+                await _vectors.UpsertAsync(node.WithEmbedding(vector), ct);
+            }
+            progress?.Report(reembedded);
+        }
+
+        return new ReembedResult(scanned, reembedded, kept, dimensions, before, dryRun);
+    }
+
     private bool NeedsEmbedding(MemoryNode node) =>
         node.Embedding.Length == 0 || node.Embedding.Length != _embeddings.Dimensions;
 

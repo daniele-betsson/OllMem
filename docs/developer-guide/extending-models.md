@@ -4,7 +4,7 @@ OllMem needs models for two jobs, each behind one small interface:
 
 | Job | Interface | Offline default | Shipped backend |
 |-----|-----------|-----------------|-----------------|
-| Embeddings (semantic recall) | `IEmbeddingService` | `HashingEmbeddingService` | `OllamaEmbeddingService` |
+| Embeddings (semantic recall) | `IEmbeddingService` | `HashingEmbeddingService` | `OllamaEmbeddingService`, `OnnxEmbeddingService` (in-process) |
 | Fact extraction (transcript → facts) | `IFactExtractor` | `RuleBasedFactExtractor` | `OllamaFactExtractor` |
 
 Because the core registers its defaults with `TryAdd*`, replacing a model
@@ -19,9 +19,13 @@ switching to `qwen2.5`, `mistral`, `mxbai-embed-large`, or anything else you
 `ollama pull` is pure configuration —
 see [Configuration → Models](../user-guide/configuration.md#the-brain-model-settings).
 
-Write code when you want a backend Ollama doesn't cover: a cloud API
-(OpenAI, Anthropic, Voyage, Cohere…), an in-process ONNX model, a company
-gateway, etc.
+Nor do you need code to run embeddings without a server:
+`OllMem.Models.Onnx` runs nomic-embed-text in-process on ONNX Runtime (any
+BERT-style encoder exported to ONNX with a WordPiece `vocab.txt` works the same
+way; set the prefixes in `OnnxEmbeddingOptions` to what the model expects).
+
+Write code when you want a backend neither covers: a cloud API
+(OpenAI, Anthropic, Voyage, Cohere…), a company gateway, etc.
 
 ## Custom embedding service
 
@@ -32,6 +36,11 @@ public interface IEmbeddingService
 {
     int Dimensions { get; }
     ValueTask<float[]> EmbedAsync(string text, CancellationToken ct = default);
+
+    // Optional: recall embeds its query through this. Override it when the
+    // model wants queries marked differently from stored statements (task
+    // prefixes such as nomic's search_query: / search_document:).
+    ValueTask<float[]> EmbedQueryAsync(string query, CancellationToken ct = default) => EmbedAsync(query, ct);
 }
 ```
 
@@ -80,8 +89,10 @@ match the active model. So:
 
 - Never let the backend flip implicitly under a persistent store (this is why
   `AddOllMemOllamaModels` probes once at startup instead of per call).
-- If you migrate models, re-ingest the data or start a fresh store. Graph
-  traversal and the audit log are embedding-agnostic and survive any switch.
+- If you migrate models, run `ollmem-mcp reembed` (`IMemoryEngine.ReembedAsync`):
+  it embeds every memory with a vector of another length again, in place
+  (`--all` for two models of the same length). Graph traversal and the audit
+  log are embedding-agnostic and survive any switch.
 
 ## Custom fact extractor
 

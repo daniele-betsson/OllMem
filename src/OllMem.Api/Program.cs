@@ -5,6 +5,7 @@ using OllMem.Core;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
 using OllMem.Models.Ollama;
+using OllMem.Models.Onnx;
 using OllMem.Storage.Firestore;
 using OllMem.Storage.Git;
 using OllMem.Storage.Sqlite;
@@ -35,6 +36,12 @@ else if (!string.IsNullOrWhiteSpace(firestoreSection["ProjectId"]))
     builder.Services.AddOllMemFirestoreStorage(o => firestoreSection.Bind(o));
 else if (!string.IsNullOrWhiteSpace(sqlitePath))
     builder.Services.AddOllMemSqliteStorage(sqlitePath);
+
+// In-process embeddings (ONNX Runtime): off unless OllMem:Onnx:ModelDirectory
+// names the folder `ollmem-mcp models pull` filled. Registered first, so it
+// wins over Ollama for embeddings; extraction stays with Ollama or the rules.
+builder.Services.AddOllMemOnnxEmbeddings(o =>
+    builder.Configuration.GetSection("OllMem:Onnx").Bind(o));
 
 // Free, open-source model backend (local Ollama) — enabled by default, no API
 // key needed. If no Ollama server is running, OllMem keeps its deterministic

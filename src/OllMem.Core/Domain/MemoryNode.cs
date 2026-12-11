@@ -210,6 +210,40 @@ public sealed class MemoryNode
     /// A copy that keeps identity, namespace and timestamps but none of the
     /// content, for <see cref="MemoryStatus.Forgotten"/>.
     /// </summary>
+    /// <summary>
+    /// The same memory with another vector, e.g. after the embedding model
+    /// changed. Nothing else changes, not even <see cref="UpdatedAt"/>: the
+    /// vector is derived from the statement, not an edit to it.
+    /// </summary>
+    public MemoryNode WithEmbedding(float[] embedding) => new()
+    {
+        Id = Id,
+        Namespace = Namespace,
+        Statement = Statement,
+        Edge = Edge,
+        Embedding = embedding,
+        BlobRef = BlobRef,
+        CreatedAt = CreatedAt,
+        LastAccessedAt = LastAccessedAt,
+        AccessCount = AccessCount,
+        Status = Status,
+        SupersededBy = SupersededBy,
+        RetiredAt = RetiredAt,
+        Project = Project,
+        Tags = Tags,
+        Provenance = Provenance,
+        Trust = Trust,
+        ReinstateHints = ReinstateHints,
+        StatusReason = StatusReason,
+        UpdatedAt = UpdatedAt,
+        Outcome = Outcome,
+        Effort = Effort,
+        Lesson = Lesson,
+        Conflict = Conflict,
+        TrueFrom = TrueFrom,
+        TrueUntil = TrueUntil,
+    };
+
     public MemoryNode ToTombstone(DateTimeOffset at, string? reason) => new()
     {
         Id = Id,

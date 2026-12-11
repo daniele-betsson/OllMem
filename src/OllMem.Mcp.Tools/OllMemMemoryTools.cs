@@ -286,6 +286,8 @@ public static partial class OllMemMemoryTools
         var ollamaOptions = services.GetService(typeof(OllMem.Models.Ollama.OllamaOptions)) as OllMem.Models.Ollama.OllamaOptions;
         var ollama = services.GetService(typeof(OllMem.Models.Ollama.OllamaClient)) as OllMem.Models.Ollama.OllamaClient;
         var audit = services.GetService(typeof(IAuditLog)) as IAuditLog;
+        var onnxOptions = services.GetService(typeof(OllMem.Models.Onnx.OnnxEmbeddingOptions)) as OllMem.Models.Onnx.OnnxEmbeddingOptions;
+        var onnxStatus = services.GetService(typeof(OllMem.Models.Onnx.OnnxEmbeddingStatus)) as OllMem.Models.Onnx.OnnxEmbeddingStatus;
 
         int? activeMemories = vectors is null ? null : (await vectors.ListAllActiveAsync(ct)).Count;
         bool? auditIntact = verifyAudit && audit is not null ? await audit.VerifyAsync(ct) : null;
@@ -302,6 +304,14 @@ public static partial class OllMemMemoryTools
             extractor = TypeName(services.GetService(typeof(IFactExtractor))),
             reconciler = TypeName(services.GetService(typeof(IFactReconciler))),
             consolidator = TypeName(services.GetService(typeof(IMemoryConsolidator))),
+            onnx = onnxOptions is null
+                ? null
+                : new
+                {
+                    model = onnxOptions.ModelPath,
+                    loaded = onnxStatus?.Loaded,
+                    problem = onnxStatus?.Problem,
+                },
             ollama = ollamaOptions is null
                 ? null
                 : new

@@ -272,6 +272,9 @@ built — dogfood it. Relevant layout:
 - `src/OllMem.Models.Ollama/` — local Ollama backend for embeddings + LLM fact
   extraction, with deterministic in-process fallbacks so everything builds and
   tests fully offline.
+- `src/OllMem.Models.Onnx/` — in-process embeddings via ONNX Runtime
+  (nomic-embed-text v1.5), for machines where Ollama can't run; `ollmem-mcp
+  models pull` fetches the model and `ollmem-mcp reembed` moves a store onto it.
 - `src/OllMem.Storage.{Sqlite,Git,Firestore}/` — swappable persistence,
   including owner-link stores.
 - `tests/OllMem.Core.Tests/` — xUnit unit + API integration tests

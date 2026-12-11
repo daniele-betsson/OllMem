@@ -1,6 +1,7 @@
 using OllMem.Core;
 using OllMem.Core.Hooks;
 using OllMem.Models.Ollama;
+using OllMem.Models.Onnx;
 using OllMem.Storage.Firestore;
 using OllMem.Storage.Git;
 using OllMem.Storage.Sqlite;
@@ -19,7 +20,9 @@ using Microsoft.Extensions.Logging;
 // against that store too, and `ollmem-mcp install-hooks [--client ...]` adds
 // those hooks to that agent's hook configuration. `ollmem-mcp export|import|
 // keygen` write and merge signed bundles of the same store, and `ollmem-mcp
-// migrate --from SPEC --to SPEC` copies one store into another.
+// migrate --from SPEC --to SPEC` copies one store into another. `ollmem-mcp
+// models pull` downloads the in-process ONNX embedding model, and `ollmem-mcp
+// reembed` embeds the store again after the embedding model changed.
 //
 // The tools themselves live in OllMem.Mcp.Tools, shared with the HTTP
 // endpoint /mcp in OllMem.Api.
@@ -37,9 +40,12 @@ if (mode == "install-hooks")
 if (mode == "migrate")
     return await RunMigrateAsync(args[1..]);
 
+if (mode == "models")
+    return await RunModelsAsync(args[1..]);
+
 // `skills` is a person's command like `trust`: same store, a terminal, a typed confirmation.
 var trustMode = mode is "trust" or "skills";
-var portabilityMode = mode is "export" or "import" or "keygen";
+var portabilityMode = mode is "export" or "import" or "keygen" or "reembed";
 var hookMode = mode == "hook";
 var hookEvent = hookMode && args.Length > 1 ? args[1] : null;
 
@@ -87,6 +93,19 @@ if (trustMode)
             .RunAsync(args[1..]);
 
     // Let a git-backed store commit what the command changed before exiting.
+    await host.StopAsync();
+    return exitCode;
+}
+
+if (mode == "reembed")
+{
+    using var host = builder.Build();
+    var exitCode = await RunReembedAsync(
+        host.Services.GetRequiredService<OllMem.Core.Abstractions.IMemoryEngine>(),
+        host.Services.GetRequiredService<OllMem.Core.Abstractions.IEmbeddingService>(),
+        args[1..]);
+
+    // Let a git-backed store commit and push the new vectors before exiting.
     await host.StopAsync();
     return exitCode;
 }
@@ -201,6 +220,11 @@ static void AddStorage(IServiceCollection services, StorageSpec spec, bool readO
     }
 }
 
+// In-process embeddings (ONNX Runtime), off unless OLLMEM_ONNX_MODEL_DIR names
+// the folder `ollmem-mcp models pull` filled; registered first, so it wins
+// over Ollama for embeddings while Ollama (or the rules) keeps fact extraction.
+// OLLMEM_ONNX_MODEL_FILE picks the file in it; OLLMEM_ONNX_THREADS caps threads.
+//
 // Free, open-source model backend (local Ollama) — enabled by default, no API
 // key needed. Set OLLMEM_OLLAMA=off to pin the deterministic offline components;
 // OLLMEM_OLLAMA_ENDPOINT / OLLMEM_OLLAMA_EMBED_MODEL / OLLMEM_OLLAMA_CHAT_MODEL
@@ -216,6 +240,17 @@ static void AddStorage(IServiceCollection services, StorageSpec spec, bool readO
 // OLLMEM_RECALL_LEXICAL_MAX_BOOST / OLLMEM_RECALL_LEXICAL_DISTINCTIVE tune the exact-token (BM25) pass.
 static void AddModelsAndMemory(IServiceCollection services, bool modelsEnabled, string? masterKey = null)
 {
+    if (modelsEnabled)
+    {
+        services.AddOllMemOnnxEmbeddings(o =>
+        {
+            o.ModelDirectory = Environment.GetEnvironmentVariable("OLLMEM_ONNX_MODEL_DIR");
+            o.ModelFile = Environment.GetEnvironmentVariable("OLLMEM_ONNX_MODEL_FILE");
+            if (int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_ONNX_THREADS"), out var threads))
+                o.IntraOpThreads = threads;
+        });
+    }
+
     services.AddOllMemOllamaModels(o =>
     {
         o.Enabled = modelsEnabled && !string.Equals(
@@ -294,6 +329,107 @@ static async Task<int> RunMigrateAsync(string[] args)
 
     await sourceHost.StopAsync();
     await targetHost.StopAsync();
+    return 0;
+}
+
+// `ollmem-mcp reembed [--all] [--dry-run]`: give stored memories vectors from
+// the embedding model now configured. Without --all only memories whose
+// vectors have another length (another model's) are embedded again.
+static async Task<int> RunReembedAsync(
+    OllMem.Core.Abstractions.IMemoryEngine engine,
+    OllMem.Core.Abstractions.IEmbeddingService embeddings,
+    string[] args)
+{
+    bool all = false, dryRun = false;
+    foreach (var arg in args)
+    {
+        switch (arg)
+        {
+            case "--all": all = true; break;
+            case "--dry-run": dryRun = true; break;
+            default:
+                await Console.Error.WriteLineAsync($"ollmem-mcp reembed: unexpected argument '{arg}'");
+                await Console.Error.WriteLineAsync("usage: ollmem-mcp reembed [--all] [--dry-run]");
+                return 2;
+        }
+    }
+
+    Console.WriteLine($"embedding model: {embeddings.GetType().Name}");
+    if (embeddings is OllMem.Core.Embeddings.HashingEmbeddingService)
+        Console.WriteLine(
+            "warning: this is the offline hashing embedder, not a semantic model; check OLLMEM_ONNX_MODEL_DIR " +
+            "or that Ollama is running before re-embedding a store you mean to search by meaning.");
+
+    var progress = new Progress<int>(n =>
+    {
+        if (n % 100 == 0)
+            Console.WriteLine($"  {n} done");
+    });
+    var result = await engine.ReembedAsync(all, dryRun, progress);
+    var before = string.Join(", ", result.DimensionsBefore.Select(kv => $"{kv.Value} x {kv.Key}d"));
+    Console.WriteLine($"before: {before}");
+    Console.WriteLine(
+        $"{(result.DryRun ? "would re-embed" : "re-embedded")} {result.Reembedded} of {result.Scanned} memories " +
+        $"at {result.Dimensions} dimensions; {result.Kept} already matched.");
+    return 0;
+}
+
+// `ollmem-mcp models pull [--variant int8|fp32] [--dir DIR]`: download the
+// in-process embedding model (nomic-embed-text v1.5, ONNX) from Hugging Face,
+// pinned to one revision and checked against SHA-256.
+static async Task<int> RunModelsAsync(string[] args)
+{
+    const string usage = "usage: ollmem-mcp models pull [--variant int8|fp32] [--dir DIR] [--base-url URL]";
+    if (args.Length == 0 || args[0] != "pull")
+    {
+        await Console.Error.WriteLineAsync(usage);
+        return 2;
+    }
+
+    var variantName = "int8";
+    string? dir = null;
+    var baseUrl = OnnxModelDownloader.DefaultBaseUrl;
+    for (var i = 1; i < args.Length; i++)
+    {
+        switch (args[i])
+        {
+            case "--variant" when i + 1 < args.Length: variantName = args[++i]; break;
+            case "--dir" when i + 1 < args.Length: dir = args[++i]; break;
+            case "--base-url" when i + 1 < args.Length: baseUrl = args[++i]; break;
+            default:
+                await Console.Error.WriteLineAsync($"ollmem-mcp models: unexpected argument '{args[i]}'");
+                await Console.Error.WriteLineAsync(usage);
+                return 2;
+        }
+    }
+
+    if (!OnnxModelCatalog.Variants.TryGetValue(variantName, out var variant))
+    {
+        await Console.Error.WriteLineAsync(
+            $"ollmem-mcp models: unknown variant '{variantName}' (one of: {string.Join(", ", OnnxModelCatalog.Variants.Keys)})");
+        return 2;
+    }
+
+    dir = OnnxEmbeddingOptions.ExpandHome(
+        dir ?? Environment.GetEnvironmentVariable("OLLMEM_ONNX_MODEL_DIR")
+        ?? Path.Combine("~", ".ollmem", "models", OnnxModelCatalog.DefaultFolder));
+
+    Console.WriteLine($"pulling {variant.Repository} ({variant.Name}, {variant.TotalSize / 1_000_000.0:F0} MB) into {dir}");
+    using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+    try
+    {
+        await new OnnxModelDownloader(http, Console.Out).PullAsync(variant, dir, baseUrl);
+    }
+    catch (Exception ex) when (ex is HttpRequestException or InvalidDataException or IOException)
+    {
+        await Console.Error.WriteLineAsync($"ollmem-mcp models pull: {ex.Message}");
+        return 1;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine("Done. To use it, set this where ollmem-mcp gets its environment (e.g. ~/.ollmem/ollmem.env):");
+    Console.WriteLine($"  OLLMEM_ONNX_MODEL_DIR='{dir}'");
+    Console.WriteLine("then embed the existing memories again with: ollmem-mcp reembed");
     return 0;
 }
 

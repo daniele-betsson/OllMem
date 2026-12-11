@@ -11,6 +11,10 @@ time-aware reranking.
 extraction — no API key, no cloud account, no per-token cost. If no Ollama
 server is running, every component falls back to a deterministic in-process
 implementation, so the build always works fully offline (tests, CI, demos).
+Where Ollama can't run at all (a managed machine that blocks it, say),
+semantic embeddings can run inside the OllMem process instead, on the same
+open model through ONNX Runtime: `ollmem-mcp models pull`, then set
+`OLLMEM_ONNX_MODEL_DIR` (see [Configuration](docs/user-guide/configuration.md#in-process-embeddings-no-ollama-needed)).
 
 ## Quick start
 
@@ -121,6 +125,7 @@ OllMem.sln
 ├─ src/
 │  ├─ OllMem.Core/            Domain + engine services (no web deps)
 │  ├─ OllMem.Models.Ollama/   Free open-source model backend (local Ollama)
+│  ├─ OllMem.Models.Onnx/     In-process embeddings (ONNX Runtime, no server)
 │  ├─ OllMem.Storage.Firestore/ Google Cloud Firestore stores (cloud memory, opt-in)
 │  ├─ OllMem.Storage.Git/     Git-synced persistent stores (shared memory, opt-in)
 │  ├─ OllMem.Storage.Sqlite/  SQLite persistent stores (opt-in)

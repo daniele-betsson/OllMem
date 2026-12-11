@@ -646,6 +646,21 @@ public interface IMemoryEngine
         CancellationToken ct = default);
 
     /// <summary>
+    /// Embed stored memories again with the current embedding model, in place:
+    /// after switching models, so old vectors stop being skipped as another
+    /// model's. By default only memories whose vectors have another length are
+    /// embedded again; <paramref name="all"/> embeds every one (same length,
+    /// different model). History is included, so past reads keep working;
+    /// tombstones have no statement and are left alone. Only the vector
+    /// changes: no timestamp, access count or audit entry does.
+    /// </summary>
+    ValueTask<Portability.ReembedResult> ReembedAsync(
+        bool all = false,
+        bool dryRun = false,
+        IProgress<int>? progress = null,
+        CancellationToken ct = default);
+
+    /// <summary>
     /// Declare two owner identities as the same caller (e.g. the same person's
     /// two machines/signing keys), widening recall to consider both without
     /// merging or moving either owner's namespaces.

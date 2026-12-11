@@ -10,6 +10,14 @@ public interface IEmbeddingService
     /// <summary>Dimensionality of the vectors this service produces.</summary>
     int Dimensions { get; }
 
-    /// <summary>Embed a single text into a normalised vector.</summary>
+    /// <summary>Embed a single text (a statement to store) into a normalised vector.</summary>
     ValueTask<float[]> EmbedAsync(string text, CancellationToken ct = default);
+
+    /// <summary>
+    /// Embed a search query. Models trained with task prefixes (e.g.
+    /// nomic-embed-text's <c>search_query:</c> / <c>search_document:</c>)
+    /// embed a query differently from the statements it should find; others
+    /// embed both the same way, which is the default.
+    /// </summary>
+    ValueTask<float[]> EmbedQueryAsync(string query, CancellationToken ct = default) => EmbedAsync(query, ct);
 }

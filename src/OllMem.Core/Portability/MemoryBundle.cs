@@ -197,6 +197,20 @@ public sealed record ImportResult(
     int SuppressionsAdded,
     bool DryRun);
 
+/// <summary>What re-embedding a store in place did, or would do.</summary>
+/// <param name="Scanned">Memories with a statement to embed (tombstones excluded).</param>
+/// <param name="Reembedded">Memories given a new vector (or that would be, on a dry run).</param>
+/// <param name="Kept">Memories already embedded at the current model's dimensions and left alone.</param>
+/// <param name="Dimensions">Dimensions of the current embedding model.</param>
+/// <param name="DimensionsBefore">How many memories had vectors of each length before.</param>
+public sealed record ReembedResult(
+    int Scanned,
+    int Reembedded,
+    int Kept,
+    int Dimensions,
+    IReadOnlyDictionary<int, int> DimensionsBefore,
+    bool DryRun);
+
 /// <summary>A memory's recorded conflict, as a bundle carries it.</summary>
 public sealed record BundleConflict(
     Guid With,

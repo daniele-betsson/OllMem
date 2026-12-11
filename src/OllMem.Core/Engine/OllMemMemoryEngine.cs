@@ -460,7 +460,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                 .ToList()
             : [];
 
-        var queryEmbedding = await _embeddings.EmbedAsync(query, ct);
+        var queryEmbedding = await _embeddings.EmbedQueryAsync(query, ct);
 
         var candidateCount = topK *
             (labelFilter.IsEmpty && suppressions.Count == 0 ? CandidateMultiplier : FilteredCandidateMultiplier);
