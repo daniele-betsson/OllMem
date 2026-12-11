@@ -1,6 +1,8 @@
 using OllMem.Core;
 using OllMem.Core.Hooks;
+using OllMem.Core.Models;
 using OllMem.Models.Ollama;
+using OllMem.Models.LlamaCpp;
 using OllMem.Models.Onnx;
 using OllMem.Storage.Firestore;
 using OllMem.Storage.Git;
@@ -225,6 +227,13 @@ static void AddStorage(IServiceCollection services, StorageSpec spec, bool readO
 // over Ollama for embeddings while Ollama (or the rules) keeps fact extraction.
 // OLLMEM_ONNX_MODEL_FILE picks the file in it; OLLMEM_ONNX_THREADS caps threads.
 //
+// In-process chat (llama.cpp), off unless OLLMEM_LLAMACPP_MODEL names a GGUF
+// file or a model Ollama has pulled (ollama:llama3.2); registered before
+// Ollama, so it wins for extraction, contradiction checks and consolidation.
+// OLLMEM_LLAMACPP_GPU_LAYERS (0 = CPU only), OLLMEM_LLAMACPP_CONTEXT and
+// OLLMEM_LLAMACPP_THREADS tune it; OLLMEM_OLLAMA_RECONCILE=off and
+// OLLMEM_OLLAMA_CONSOLIDATE=off apply to it as they do to Ollama.
+//
 // Free, open-source model backend (local Ollama) — enabled by default, no API
 // key needed. Set OLLMEM_OLLAMA=off to pin the deterministic offline components;
 // OLLMEM_OLLAMA_ENDPOINT / OLLMEM_OLLAMA_EMBED_MODEL / OLLMEM_OLLAMA_CHAT_MODEL
@@ -248,6 +257,21 @@ static void AddModelsAndMemory(IServiceCollection services, bool modelsEnabled, 
             o.ModelFile = Environment.GetEnvironmentVariable("OLLMEM_ONNX_MODEL_FILE");
             if (int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_ONNX_THREADS"), out var threads))
                 o.IntraOpThreads = threads;
+        });
+
+        services.AddOllMemLlamaCppChat(o =>
+        {
+            o.Model = Environment.GetEnvironmentVariable("OLLMEM_LLAMACPP_MODEL");
+            if (int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_LLAMACPP_GPU_LAYERS"), out var layers))
+                o.GpuLayerCount = layers;
+            if (uint.TryParse(Environment.GetEnvironmentVariable("OLLMEM_LLAMACPP_CONTEXT"), out var context))
+                o.ContextSize = context;
+            if (int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_LLAMACPP_THREADS"), out var threads))
+                o.Threads = threads;
+            o.UseChatReconciliation = !string.Equals(
+                Environment.GetEnvironmentVariable("OLLMEM_OLLAMA_RECONCILE"), "off", StringComparison.OrdinalIgnoreCase);
+            o.UseChatConsolidation = !string.Equals(
+                Environment.GetEnvironmentVariable("OLLMEM_OLLAMA_CONSOLIDATE"), "off", StringComparison.OrdinalIgnoreCase);
         });
     }
 
@@ -374,53 +398,68 @@ static async Task<int> RunReembedAsync(
     return 0;
 }
 
-// `ollmem-mcp models pull [--variant int8|fp32] [--dir DIR]`: download the
-// in-process embedding model (nomic-embed-text v1.5, ONNX) from Hugging Face,
-// pinned to one revision and checked against SHA-256.
+// `ollmem-mcp models pull [embeddings|chat] [--variant NAME] [--dir DIR]`:
+// download a model for an in-process backend from Hugging Face, pinned to one
+// revision and checked against SHA-256. `embeddings` (the default) is
+// nomic-embed-text v1.5 for ONNX Runtime; `chat` is a GGUF for llama.cpp.
 static async Task<int> RunModelsAsync(string[] args)
 {
-    const string usage = "usage: ollmem-mcp models pull [--variant int8|fp32] [--dir DIR] [--base-url URL]";
+    const string usage =
+        "usage: ollmem-mcp models pull [embeddings|chat] [--variant NAME] [--dir DIR] [--base-url URL]\n" +
+        "  embeddings variants: " + "int8 (default), fp32\n" +
+        "  chat variants:       llama3.2-3b (default)";
     if (args.Length == 0 || args[0] != "pull")
     {
         await Console.Error.WriteLineAsync(usage);
         return 2;
     }
 
-    var variantName = "int8";
-    string? dir = null;
-    var baseUrl = OnnxModelDownloader.DefaultBaseUrl;
-    for (var i = 1; i < args.Length; i++)
+    var rest = args[1..];
+    var kind = "embeddings";
+    if (rest.Length > 0 && rest[0] is "embeddings" or "chat")
     {
-        switch (args[i])
+        kind = rest[0];
+        rest = rest[1..];
+    }
+
+    var chat = kind == "chat";
+    var catalog = chat ? LlamaCppModelCatalog.Variants : OnnxModelCatalog.Variants;
+    var variantName = chat ? LlamaCppModelCatalog.DefaultVariant : "int8";
+    string? dir = null;
+    var baseUrl = ModelDownloader.DefaultBaseUrl;
+    for (var i = 0; i < rest.Length; i++)
+    {
+        switch (rest[i])
         {
-            case "--variant" when i + 1 < args.Length: variantName = args[++i]; break;
-            case "--dir" when i + 1 < args.Length: dir = args[++i]; break;
-            case "--base-url" when i + 1 < args.Length: baseUrl = args[++i]; break;
+            case "--variant" when i + 1 < rest.Length: variantName = rest[++i]; break;
+            case "--dir" when i + 1 < rest.Length: dir = rest[++i]; break;
+            case "--base-url" when i + 1 < rest.Length: baseUrl = rest[++i]; break;
             default:
-                await Console.Error.WriteLineAsync($"ollmem-mcp models: unexpected argument '{args[i]}'");
+                await Console.Error.WriteLineAsync($"ollmem-mcp models: unexpected argument '{rest[i]}'");
                 await Console.Error.WriteLineAsync(usage);
                 return 2;
         }
     }
 
-    if (!OnnxModelCatalog.Variants.TryGetValue(variantName, out var variant))
+    if (!catalog.TryGetValue(variantName, out var variant))
     {
         await Console.Error.WriteLineAsync(
-            $"ollmem-mcp models: unknown variant '{variantName}' (one of: {string.Join(", ", OnnxModelCatalog.Variants.Keys)})");
+            $"ollmem-mcp models: unknown {kind} variant '{variantName}' (one of: {string.Join(", ", catalog.Keys)})");
         return 2;
     }
 
     dir = OnnxEmbeddingOptions.ExpandHome(
-        dir ?? Environment.GetEnvironmentVariable("OLLMEM_ONNX_MODEL_DIR")
-        ?? Path.Combine("~", ".ollmem", "models", OnnxModelCatalog.DefaultFolder));
+        dir
+        ?? (chat ? null : Environment.GetEnvironmentVariable("OLLMEM_ONNX_MODEL_DIR"))
+        ?? Path.Combine("~", ".ollmem", "models", chat ? LlamaCppModelCatalog.DefaultFolder : OnnxModelCatalog.DefaultFolder));
 
     Console.WriteLine($"pulling {variant.Repository} ({variant.Name}, {variant.TotalSize / 1_000_000.0:F0} MB) into {dir}");
-    using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+    using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(60) };
     try
     {
-        await new OnnxModelDownloader(http, Console.Out).PullAsync(variant, dir, baseUrl);
+        await new ModelDownloader(http, Console.Out).PullAsync(variant, dir, baseUrl);
     }
-    catch (Exception ex) when (ex is HttpRequestException or InvalidDataException or IOException)
+    catch (Exception ex) when (ex is HttpRequestException or InvalidDataException or IOException or TaskCanceledException)
     {
         await Console.Error.WriteLineAsync($"ollmem-mcp models pull: {ex.Message}");
         return 1;
@@ -428,8 +467,15 @@ static async Task<int> RunModelsAsync(string[] args)
 
     Console.WriteLine();
     Console.WriteLine("Done. To use it, set this where ollmem-mcp gets its environment (e.g. ~/.ollmem/ollmem.env):");
-    Console.WriteLine($"  OLLMEM_ONNX_MODEL_DIR='{dir}'");
-    Console.WriteLine("then embed the existing memories again with: ollmem-mcp reembed");
+    if (chat)
+    {
+        Console.WriteLine($"  OLLMEM_LLAMACPP_MODEL='{Path.Combine(dir, variant.Files[0].LocalName)}'");
+    }
+    else
+    {
+        Console.WriteLine($"  OLLMEM_ONNX_MODEL_DIR='{dir}'");
+        Console.WriteLine("then embed the existing memories again with: ollmem-mcp reembed");
+    }
     return 0;
 }
 

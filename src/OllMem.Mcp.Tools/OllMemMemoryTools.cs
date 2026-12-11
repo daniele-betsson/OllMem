@@ -286,6 +286,9 @@ public static partial class OllMemMemoryTools
         var ollamaOptions = services.GetService(typeof(OllMem.Models.Ollama.OllamaOptions)) as OllMem.Models.Ollama.OllamaOptions;
         var ollama = services.GetService(typeof(OllMem.Models.Ollama.OllamaClient)) as OllMem.Models.Ollama.OllamaClient;
         var audit = services.GetService(typeof(IAuditLog)) as IAuditLog;
+        var chat = services.GetService(typeof(IChatModel)) as IChatModel;
+        var llamaCpp = services.GetService(typeof(OllMem.Models.LlamaCpp.LlamaCppChatModel)) as OllMem.Models.LlamaCpp.LlamaCppChatModel;
+        var llamaCppStatus = services.GetService(typeof(OllMem.Models.LlamaCpp.LlamaCppChatStatus)) as OllMem.Models.LlamaCpp.LlamaCppChatStatus;
         var onnxOptions = services.GetService(typeof(OllMem.Models.Onnx.OnnxEmbeddingOptions)) as OllMem.Models.Onnx.OnnxEmbeddingOptions;
         var onnxStatus = services.GetService(typeof(OllMem.Models.Onnx.OnnxEmbeddingStatus)) as OllMem.Models.Onnx.OnnxEmbeddingStatus;
 
@@ -304,6 +307,16 @@ public static partial class OllMemMemoryTools
             extractor = TypeName(services.GetService(typeof(IFactExtractor))),
             reconciler = TypeName(services.GetService(typeof(IFactReconciler))),
             consolidator = TypeName(services.GetService(typeof(IMemoryConsolidator))),
+            chat = chat is null ? null : new { model = chat.Name, available = chat.IsAvailable },
+            llamaCpp = llamaCppStatus is null
+                ? null
+                : new
+                {
+                    model = llamaCpp?.ModelPath,
+                    found = llamaCppStatus.Found,
+                    loaded = llamaCpp?.IsLoaded,
+                    problem = llamaCppStatus.Problem ?? llamaCpp?.Problem,
+                },
             onnx = onnxOptions is null
                 ? null
                 : new
@@ -323,7 +336,14 @@ public static partial class OllMemMemoryTools
                 },
             recall = recall is null
                 ? null
-                : new { recall.MinSimilarity, recall.WeakSimilarity, recall.WeakRelativeToTop },
+                : new
+                {
+                    recall.MinSimilarity,
+                    recall.WeakSimilarity,
+                    recall.WeakRelativeToTop,
+                    calibratedWeakSimilarity = embeddings?.Calibration?.WeakSimilarity,
+                    calibratedDuplicateSimilarity = embeddings?.Calibration?.DuplicateSimilarity,
+                },
             activeMemories,
             auditChainIntact = auditIntact,
         });

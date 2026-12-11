@@ -23,9 +23,18 @@
 # to the rebuilt launcher; an agent found without them is offered them
 # (non-interactively only with --hooks).
 #
-# What it never touches: ollmem.env answers you gave at install time, the
-# master key, stored memories, MCP client registrations, anyone else's
-# hooks in the agents' hook files, and services you did not install.
+# It can also switch how memories are understood — the models: Ollama,
+# in-process models with no server (ONNX embeddings + llama.cpp chat), a mix,
+# or simple keyword matching. `./update.sh --models` asks again (or pass the
+# same model flags as install.sh); it rewrites only the model lines of
+# ollmem.env, downloads what the new choice needs, and offers to re-embed
+# stored memories when the search model changed.
+#
+# What it never touches: ollmem.env answers you gave at install time (other
+# than the model lines, and only when you ask to change them), the master
+# key, stored memories (except new vectors after a search-model switch, when
+# you agree), MCP client registrations, anyone else's hooks in the agents'
+# hook files, and services you did not install.
 
 set -euo pipefail
 
@@ -62,6 +71,15 @@ Options:
                        MCP at /mcp need the HTTP API)
   --port N             HTTP API port when adding the API  (default: 5021)
   --no-pull            Never git pull; build the checkout as-is
+  --models             Choose the models again (how memories are understood)
+  --matching ollama|local|simple|custom   Model preset (implies --models)
+  --embeddings ollama|onnx|simple         Meaning search backend (implies --models)
+  --chat ollama|llamacpp|none             Fact-extraction backend (implies --models)
+  --ollama-endpoint URL / --embed-model NAME / --chat-model NAME   Ollama settings
+  --onnx-variant int8|fp32                In-process embedding model
+  --llamacpp-model SPEC                   In-process chat model: ollama:<name>[:<tag>],
+                                          a .gguf path, or download
+  --no-reembed         Don't re-embed stored memories after a search-model switch
   --hooks              Install OllMem's hooks for every agent found without them
                        (Claude Code, Cursor, GitHub Copilot CLI, Gemini CLI)
   --hooks-clients LIST Only these agents, comma-separated: claude,cursor,copilot,gemini
@@ -80,6 +98,9 @@ EOF
 OPT_PREFIX=""; OPT_ADD=""; OPT_PORT=""
 NO_PULL=false; NONINTERACTIVE=false
 OPT_HOOKS=false; NO_HOOKS=false; OPT_HOOKS_OWNER=""; OPT_HOOKS_CLIENTS=""
+OPT_MODELS=false; OPT_MATCHING=""; OPT_EMBEDDINGS=""; OPT_CHAT=""
+OPT_OLLAMA_ENDPOINT=""; OPT_EMBED_MODEL=""; OPT_CHAT_MODEL=""
+OPT_ONNX_VARIANT=""; OPT_LLAMACPP_MODEL=""; OPT_NO_REEMBED=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -91,6 +112,16 @@ while [ $# -gt 0 ]; do
     --no-hooks) NO_HOOKS=true; shift ;;
     --hooks-owner) OPT_HOOKS_OWNER=${2:?--hooks-owner needs a value}; shift 2 ;;
     --hooks-clients) OPT_HOOKS_CLIENTS=${2:?--hooks-clients needs a value}; shift 2 ;;
+    --models)  OPT_MODELS=true; shift ;;
+    --matching)        OPT_MATCHING=${2:?--matching needs a value}; OPT_MODELS=true; shift 2 ;;
+    --embeddings)      OPT_EMBEDDINGS=${2:?--embeddings needs a value}; OPT_MODELS=true; shift 2 ;;
+    --chat)            OPT_CHAT=${2:?--chat needs a value}; OPT_MODELS=true; shift 2 ;;
+    --ollama-endpoint) OPT_OLLAMA_ENDPOINT=${2:?--ollama-endpoint needs a value}; shift 2 ;;
+    --embed-model)     OPT_EMBED_MODEL=${2:?--embed-model needs a value}; shift 2 ;;
+    --chat-model)      OPT_CHAT_MODEL=${2:?--chat-model needs a value}; shift 2 ;;
+    --onnx-variant)    OPT_ONNX_VARIANT=${2:?--onnx-variant needs a value}; shift 2 ;;
+    --llamacpp-model)  OPT_LLAMACPP_MODEL=${2:?--llamacpp-model needs a value}; shift 2 ;;
+    --no-reembed)      OPT_NO_REEMBED=true; shift ;;
     --yes|-y)  NONINTERACTIVE=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *)         die "unknown option: $1 (see --help)" ;;
@@ -198,7 +229,28 @@ if $HAVE_API || $ADD_API; then
   API_PORT=$(sed -n "s|^ASPNETCORE_URLS='http://localhost:\([0-9]*\)'\$|\1|p" "$ENV_FILE" | head -n1)
   if [ -z "$API_PORT" ]; then
     if [ -n "$OPT_PORT" ]; then API_PORT=$OPT_PORT; else ask API_PORT "Port for the HTTP API" "5021"; fi
+    [[ "$API_PORT" =~ ^[0-9]+$ ]] && [ "$API_PORT" -ge 1 ] && [ "$API_PORT" -le 65535 ] || die "not a port number: $API_PORT"
   fi
+fi
+
+# ---------------------------------------------------------------------------
+# Models — kept as they are unless you ask to change them (--models, a model
+# flag, or yes to the question below). See scripts/model-setup.sh.
+# ---------------------------------------------------------------------------
+
+. "$REPO_ROOT/scripts/model-setup.sh"
+models_detect_current
+CHANGE_MODELS=$OPT_MODELS
+if ! $CHANGE_MODELS && ! $NONINTERACTIVE; then
+  printf '\n'
+  note "models now: search $(models_label "$PREV_EMBED_BACKEND"), extraction $(models_label "$PREV_CHAT_BACKEND")"
+  confirm "Change how OllMem understands memories (Ollama, in-process models, or simple)?" n && CHANGE_MODELS=true
+fi
+if $CHANGE_MODELS; then
+  if $NONINTERACTIVE && [ -z "$OPT_MATCHING" ] && [ -z "$OPT_EMBEDDINGS" ] && [ -z "$OPT_CHAT" ]; then
+    die "--models with --yes needs --matching ollama|local|simple (or --embeddings and --chat)"
+  fi
+  models_choose
 fi
 
 # ---------------------------------------------------------------------------
@@ -275,6 +327,12 @@ if $ADD_API && ! grep -q '^ASPNETCORE_URLS=' "$ENV_FILE"; then
     echo "ASPNETCORE_URLS='http://localhost:$API_PORT'"
   } >> "$ENV_FILE"
   note "added the API listen address to $ENV_FILE (previous version in ollmem.env.bak)"
+fi
+
+if $CHANGE_MODELS; then
+  models_rewrite_env
+  note "model settings rewritten in $ENV_FILE (previous version in ollmem.env.bak)"
+  models_fetch
 fi
 
 # ---------------------------------------------------------------------------
@@ -465,11 +523,19 @@ fi
 # Restart a running API service so the update takes effect immediately
 # ---------------------------------------------------------------------------
 
+# A service counts only if it runs this installation's launcher: updating a
+# second install (another --prefix) must not restart the first one's API.
+service_runs_this_install() {
+  local def=$1
+  [ -f "$def" ] && grep -F -- "$PREFIX/bin/ollmem-api" "$def" >/dev/null 2>&1
+}
+
 API_RESTARTED=false
 if $BUILD_API; then
   # Query the job directly: piping `launchctl list` into grep -q trips
   # pipefail via SIGPIPE when grep exits on the first match.
-  if [ "$OS" = Darwin ] && launchctl list com.ollmem.api >/dev/null 2>&1; then
+  if [ "$OS" = Darwin ] && launchctl list com.ollmem.api >/dev/null 2>&1 \
+     && service_runs_this_install "$HOME/Library/LaunchAgents/com.ollmem.api.plist"; then
     if launchctl kickstart -k "gui/$(id -u)/com.ollmem.api" >/dev/null 2>&1; then
       API_RESTARTED=true
       note "restarted the launchd service com.ollmem.api"
@@ -477,7 +543,8 @@ if $BUILD_API; then
       warn "could not restart com.ollmem.api — restart it manually (launchctl kickstart -k gui/$(id -u)/com.ollmem.api)"
     fi
   elif command -v systemctl >/dev/null 2>&1 \
-       && systemctl --user is-active ollmem-api >/dev/null 2>&1; then
+       && systemctl --user is-active ollmem-api >/dev/null 2>&1 \
+       && service_runs_this_install "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/ollmem-api.service"; then
     if systemctl --user restart ollmem-api >/dev/null 2>&1; then
       API_RESTARTED=true
       note "restarted the systemd user service ollmem-api"
@@ -487,6 +554,15 @@ if $BUILD_API; then
   elif $HAVE_API && [ -n "$API_PORT" ] \
        && curl -fsS --max-time 2 "http://localhost:$API_PORT/health" >/dev/null 2>&1; then
     warn "an ollmem-api is running on port $API_PORT outside a service — restart it yourself to pick up the update"
+  fi
+fi
+
+# Re-embed after the API restart, so nothing running keeps writing vectors
+# from the old search model while this runs.
+if $CHANGE_MODELS; then
+  ENCRYPTED_STORE=$(models_env_value OLLMEM_MASTER_KEY_BASE64)
+  if [ -n "$ENCRYPTED_STORE" ]; then
+    models_offer_reembed
   fi
 fi
 
@@ -578,6 +654,11 @@ elif $BUILD_API; then
   echo "  Smoke test:    API $SMOKE_API"
 else
   echo "  Smoke test:    MCP $SMOKE_MCP"
+fi
+if $CHANGE_MODELS; then
+  models_summary
+  note "               restart open agent sessions (Claude Code, Cursor, …): their"
+  note "               ollmem-mcp servers keep the old models until they start again"
 fi
 if [ -n "$HOOKS_STATE" ]; then
   echo "  Agent hooks:"

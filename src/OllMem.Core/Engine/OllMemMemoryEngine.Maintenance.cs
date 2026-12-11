@@ -25,7 +25,7 @@ public sealed partial class OllMemMemoryEngine
             throw new ArgumentOutOfRangeException(nameof(threshold), "threshold must be within (0, 1].");
 
         var nodes = (await _vectors.ListActiveAsync(ns, ct)).Where(IsDedupable).ToList();
-        return Cluster(nodes, threshold).Take(Math.Max(0, limit)).ToList();
+        return Cluster(nodes, EffectiveDuplicateSimilarity(threshold)).Take(Math.Max(0, limit)).ToList();
     }
 
     public async ValueTask<MaintenanceReport> RunMaintenanceAsync(
@@ -82,7 +82,7 @@ public sealed partial class OllMemMemoryEngine
             // 2. Near-duplicates are archived into the memory they repeat.
             if (options.Dedupe)
             {
-                foreach (var cluster in Cluster(current.Where(IsDedupable).ToList(), options.DuplicateSimilarity))
+                foreach (var cluster in Cluster(current.Where(IsDedupable).ToList(), EffectiveDuplicateSimilarity(options.DuplicateSimilarity)))
                 {
                     duplicates.Add(cluster);
                     foreach (var dup in cluster.Duplicates)
@@ -152,6 +152,10 @@ public sealed partial class OllMemMemoryEngine
             foreach (var other in nodes)
             {
                 if (taken.Contains(other.Id) || !SameFact(keeper, other))
+                    continue;
+
+                // A changed number is an update, not a repeat, however alike.
+                if (FactNumbers.Differ(keeper.Statement, other.Statement))
                     continue;
 
                 var similarity = HashingEmbeddingService.CosineSimilarity(keeper.Embedding, other.Embedding);

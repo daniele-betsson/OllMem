@@ -1,22 +1,23 @@
 using System.Text;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
+using OllMem.Core.Extraction;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace OllMem.Models.Ollama;
+namespace OllMem.Core.Consolidation;
 
 /// <summary>
-/// LLM-backed session consolidation using an open-weight chat model served by
-/// Ollama. Where the pass-through default promotes everything a session wrote,
+/// LLM-backed session consolidation using an open-weight chat model (served by
+/// Ollama, or run in-process). Where the pass-through default promotes everything a session wrote,
 /// this merges restatements and drops the throwaway task state that should not
 /// outlive the conversation.
 ///
-/// Every call degrades gracefully: if Ollama is down or answers with something
+/// Every call degrades gracefully: if the model is unavailable or answers with something
 /// unusable, the pass-through consolidator runs instead, so consolidation
 /// never silently loses a session's memories.
 /// </summary>
-public sealed class OllamaMemoryConsolidator : IMemoryConsolidator
+public sealed class ChatMemoryConsolidator : IMemoryConsolidator
 {
     private static readonly string SystemPrompt =
         $$"""
@@ -40,18 +41,18 @@ public sealed class OllamaMemoryConsolidator : IMemoryConsolidator
         - If nothing is worth keeping, respond {"facts":[]}.
         """;
 
-    private readonly OllamaClient _client;
+    private readonly IChatModel _client;
     private readonly IMemoryConsolidator _fallback;
-    private readonly ILogger<OllamaMemoryConsolidator> _logger;
+    private readonly ILogger<ChatMemoryConsolidator> _logger;
 
-    public OllamaMemoryConsolidator(
-        OllamaClient client,
+    public ChatMemoryConsolidator(
+        IChatModel client,
         IMemoryConsolidator fallback,
-        ILogger<OllamaMemoryConsolidator>? logger = null)
+        ILogger<ChatMemoryConsolidator>? logger = null)
     {
         _client = client;
         _fallback = fallback;
-        _logger = logger ?? NullLogger<OllamaMemoryConsolidator>.Instance;
+        _logger = logger ?? NullLogger<ChatMemoryConsolidator>.Instance;
     }
 
     public async ValueTask<IReadOnlyList<ExtractedFact>> ConsolidateAsync(
@@ -74,11 +75,11 @@ public sealed class OllamaMemoryConsolidator : IMemoryConsolidator
             if (facts is not null)
                 return facts;
 
-            _logger.LogWarning("Ollama consolidation returned unparseable output; promoting memories as-is.");
+            _logger.LogWarning("Chat-model consolidation returned unparseable output; promoting memories as-is.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Ollama consolidation failed; promoting memories as-is.");
+            _logger.LogWarning(ex, "Chat-model consolidation failed; promoting memories as-is.");
         }
 
         return await _fallback.ConsolidateAsync(sessionMemories, ct);

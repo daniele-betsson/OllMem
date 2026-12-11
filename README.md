@@ -15,11 +15,14 @@ Where Ollama can't run at all (a managed machine that blocks it, say),
 semantic embeddings can run inside the OllMem process instead, on the same
 open model through ONNX Runtime: `ollmem-mcp models pull`, then set
 `OLLMEM_ONNX_MODEL_DIR` (see [Configuration](docs/user-guide/configuration.md#in-process-embeddings-no-ollama-needed)).
+Fact extraction can likewise run in-process on llama.cpp with any GGUF model,
+including one Ollama already downloaded: `OLLMEM_LLAMACPP_MODEL='ollama:llama3.2'`.
 
 ## Quick start
 
 **Guided install** — one script asks how you want to use OllMem (MCP or HTTP
-API), which matching to use (simple or LLM via Ollama), where memories should
+API), which models to use (on an Ollama server, in-process with no server,
+a mix of both, or simple keyword matching), where memories should
 live (SQLite / git-synced / Google Cloud Firestore / in-memory), then installs
 dependencies, builds everything, writes the configuration, smoke-tests the
 result, and can register the MCP server with Claude Desktop, Claude Code,
@@ -33,6 +36,7 @@ and cloud agent:
 ./install.sh --help       # every question is also a flag; --yes never prompts
 ./install.sh --uninstall  # removes it again
 ./update.sh               # update an existing installation to the current source
+./update.sh --models      # switch models later (Ollama, in-process, simple), re-embedding if needed
 ./service.sh              # run the HTTP API as a login service (starts automatically)
 
 # cloud memory + cloud API, usable from everywhere:
@@ -126,6 +130,7 @@ OllMem.sln
 │  ├─ OllMem.Core/            Domain + engine services (no web deps)
 │  ├─ OllMem.Models.Ollama/   Free open-source model backend (local Ollama)
 │  ├─ OllMem.Models.Onnx/     In-process embeddings (ONNX Runtime, no server)
+│  ├─ OllMem.Models.LlamaCpp/ In-process chat model (llama.cpp, GGUF)
 │  ├─ OllMem.Storage.Firestore/ Google Cloud Firestore stores (cloud memory, opt-in)
 │  ├─ OllMem.Storage.Git/     Git-synced persistent stores (shared memory, opt-in)
 │  ├─ OllMem.Storage.Sqlite/  SQLite persistent stores (opt-in)

@@ -51,6 +51,22 @@ public sealed class OnnxEmbeddingOptions
     /// </summary>
     public int MaxTokens { get; set; } = 512;
 
+    /// <summary>
+    /// Raw similarity below which a recall result is flagged <c>weakMatch</c>
+    /// (unless <c>OLLMEM_RECALL_WEAK_SIMILARITY</c> sets one). Measured on the
+    /// bench (2026-12-11, 336 memories): unanswerable queries top out at
+    /// 0.59-0.64, correct answers start at 0.68.
+    /// </summary>
+    public double WeakSimilarity { get; set; } = 0.66;
+
+    /// <summary>
+    /// The least cosine at which two statements are merged as duplicates. This
+    /// model scores paraphrases 0.82-0.98 and contradictions 0.83-0.97, so a
+    /// threshold can't tell them apart: only near-identical wording merges
+    /// here, and the rest goes to the chat model or is kept as a separate memory.
+    /// </summary>
+    public double DuplicateSimilarity { get; set; } = 0.95;
+
     /// <summary>Threads ONNX Runtime may use per embedding; 0 lets it choose.</summary>
     public int IntraOpThreads { get; set; }
 

@@ -3,8 +3,10 @@
 Five minutes from zero to your first stored memory.
 
 > **Prefer a guided setup?** Run `./install.sh` from the repository root. It
-> asks how you want to use OllMem (MCP server or HTTP API), whether to use
-> simple or LLM matching (Ollama), and where memories should live (SQLite,
+> asks how you want to use OllMem (MCP server or HTTP API), which models to
+> use — on an Ollama server, in-process with no server (ONNX embeddings and a
+> llama.cpp chat model, for machines where Ollama can't run), a mix, or simple
+> keyword matching — and where memories should live (SQLite,
 > git-synced, Google Cloud Firestore, or in-memory) — then installs the
 > dependencies, builds OllMem, generates the master encryption key, writes all
 > configuration and launchers into `~/.ollmem`, smoke-tests the result, and can
@@ -29,7 +31,11 @@ Five minutes from zero to your first stored memory.
 > component your original install skipped — an MCP-only installation is
 > offered the HTTP API, which serves the dashboard, and agents found without
 > OllMem's hooks are offered them (`./update.sh --help`). Installed hooks are
-> refreshed to the rebuilt launcher.
+> refreshed to the rebuilt launcher. `./update.sh --models` asks the model
+> question again: it rewrites only the model lines of `ollmem.env`, downloads
+> what the new choice needs, and offers to re-embed stored memories when the
+> search model changed (or non-interactively, e.g.
+> `./update.sh --yes --matching local`).
 > To keep the API running in the background and start it at every login, run
 > `./service.sh` — it installs a launchd agent (macOS) or systemd user
 > service (Linux), and also gives you `status`, `restart`, `logs`, and
@@ -62,7 +68,10 @@ API key, no account, no cost.
 inside OllMem itself instead: `ollmem-mcp models pull` downloads the same
 embedding model for ONNX Runtime, and `OLLMEM_ONNX_MODEL_DIR` turns it on —
 see [In-process embeddings](configuration.md#in-process-embeddings-no-ollama-needed).
-Fact extraction then uses the built-in rules.
+Fact extraction can run in-process as well, on llama.cpp:
+`OLLMEM_LLAMACPP_MODEL='ollama:llama3.2'` reuses a model Ollama already
+downloaded (or point it at any GGUF file) — see
+[In-process chat model](configuration.md#in-process-chat-model-no-ollama-needed).
 
 ## 3. Run OllMem
 

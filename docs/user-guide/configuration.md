@@ -198,6 +198,16 @@ name. No code changes. (Want models that aren't served by Ollama at all, like
 a cloud API? That's a small code change — see
 [Extending models](../developer-guide/extending-models.md).)
 
+**Choosing and switching.** `./install.sh` asks which backend each job runs
+on, and `./update.sh --models` asks again on an existing installation:
+Ollama for both, **in-process** for both (no server), **custom** (pick each
+job's backend), or **simple** (no models). Only the model lines of
+`ollmem.env` change; the in-process models are downloaded or verified; and when
+the search model changes, the updater offers to re-embed what's stored. As
+flags: `--matching ollama|local|simple|custom`, `--embeddings
+ollama|onnx|simple`, `--chat ollama|llamacpp|none`, `--onnx-variant int8|fp32`,
+`--llamacpp-model ollama:<name>|<path>|download`, `--no-reembed`.
+
 ### In-process embeddings (no Ollama needed)
 
 Some machines can't run Ollama: a managed laptop whose security software
@@ -234,12 +244,66 @@ ollmem-mcp reembed             # embed memories from other models again
 | `OllMem:Onnx:IntraOpThreads` | `OLLMEM_ONNX_THREADS` | `0` (ONNX Runtime decides) | Cap the threads one embedding uses |
 | `OllMem:Onnx:MaxTokens` | — | `512` | Longer text is cut |
 
+**Thresholds follow the model.** Raw similarity means different things per
+embedding model: unrelated text scores about 0.6 on this one. So the model
+carries its own calibration, measured on the bench: results below **0.66** are
+flagged `weakMatch` (unless `OLLMEM_RECALL_WEAK_SIMILARITY` sets a floor), and
+two statements merge as duplicates only at **0.95** or above — in
+reconciliation and in the maintenance pass, whatever lower threshold those are
+given. `ollmem_health` shows both under `recall`. Whatever the model, two
+statements naming different numbers (`Kubernetes 1.29` / `1.31`, `port 5021` /
+`5022`) are never merged as duplicates: a changed number is an update.
+
 Only **embeddings** move in-process. Fact extraction, contradiction checks and
 consolidation still use Ollama's chat model when one is reachable, and the
 built-in rules when not. When the model folder is set but the files are
 missing, OllMem uses the next backend (Ollama, then the built-in embedder);
 when a model file won't load, it falls back to the built-in embedder.
 `ollmem_health` shows which one is in use and why under `onnx`.
+
+### In-process chat model (no Ollama needed)
+
+The other model job — reading transcripts for facts, judging contradictions,
+summarising sessions — can run in-process too, with
+[llama.cpp](https://github.com/ggml-org/llama.cpp) (Metal on Apple Silicon,
+CPU elsewhere). It takes any instruction-tuned GGUF model, and it can run a
+model **Ollama has already downloaded** straight from Ollama's folder, without
+the Ollama server:
+
+```bash
+# in ~/.ollmem/ollmem.env
+OLLMEM_LLAMACPP_MODEL='ollama:llama3.2'          # or a path: ~/models/qwen2.5-3b-instruct-q4_k_m.gguf
+OllMem__LlamaCpp__Model='ollama:llama3.2'
+```
+
+Without Ollama's downloads on the machine, fetch a model (Llama 3.2 3B
+Instruct, Q4_K_M — the same one Ollama serves as `llama3.2`; pinned revision,
+SHA-256 checked):
+
+```bash
+ollmem-mcp models pull chat    # 2.0 GB, into ~/.ollmem/models/chat
+```
+
+| API setting | MCP variable | Default | What it does |
+|-------------|--------------|---------|--------------|
+| `OllMem:LlamaCpp:Model` | `OLLMEM_LLAMACPP_MODEL` | none (off) | A `.gguf` path, or `ollama:<name>[:<tag>]` for a model Ollama pulled |
+| `OllMem:LlamaCpp:GpuLayerCount` | `OLLMEM_LLAMACPP_GPU_LAYERS` | `999` (all) | Layers on the GPU; `0` runs on the CPU only |
+| `OllMem:LlamaCpp:ContextSize` | `OLLMEM_LLAMACPP_CONTEXT` | `4096` | Context window; a longer transcript keeps its most recent part |
+| `OllMem:LlamaCpp:Threads` | `OLLMEM_LLAMACPP_THREADS` | `0` (llama.cpp decides) | CPU threads |
+| `OllMem:LlamaCpp:UseChatReconciliation` | `OLLMEM_OLLAMA_RECONCILE` (`off` to disable) | `true` | Same switch as for Ollama |
+| `OllMem:LlamaCpp:UseChatConsolidation` | `OLLMEM_OLLAMA_CONSOLIDATE` (`off` to disable) | `true` | Same switch as for Ollama |
+
+The model loads on the first question a process asks, not at startup (about
+half a second warm for a 3B model on Apple Silicon; the very first load on a
+machine compiles Metal shaders and takes longer). Replies are constrained by a
+JSON grammar, so they always parse. The weights are memory-mapped, so several
+OllMem processes share one copy in memory. If the model file isn't there, chat
+falls to Ollama (when enabled); if it won't load, every chat feature uses its
+built-in rules for the rest of the run. `ollmem_health` shows the chat model
+in use under `chat`, and its state under `llamaCpp`.
+
+With both in-process backends set, you can turn Ollama off entirely
+(`OLLMEM_OLLAMA=off`): nothing then talks to a model server.
 
 ### One warning: don't mix embedding models
 

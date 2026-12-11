@@ -275,6 +275,11 @@ built — dogfood it. Relevant layout:
 - `src/OllMem.Models.Onnx/` — in-process embeddings via ONNX Runtime
   (nomic-embed-text v1.5), for machines where Ollama can't run; `ollmem-mcp
   models pull` fetches the model and `ollmem-mcp reembed` moves a store onto it.
+- `src/OllMem.Models.LlamaCpp/` — in-process chat model via llama.cpp
+  (LLamaSharp) for extraction, reconciliation and consolidation; runs any GGUF,
+  including a model Ollama pulled (`ollama:llama3.2`). The prompts and
+  fallbacks live in Core (`ChatFactExtractor`, `ChatFactReconciler`,
+  `ChatMemoryConsolidator`) behind `IChatModel`.
 - `src/OllMem.Storage.{Sqlite,Git,Firestore}/` — swappable persistence,
   including owner-link stores.
 - `tests/OllMem.Core.Tests/` — xUnit unit + API integration tests

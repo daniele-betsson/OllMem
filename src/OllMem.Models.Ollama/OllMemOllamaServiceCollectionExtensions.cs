@@ -1,9 +1,6 @@
 using OllMem.Core;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Embeddings;
-using OllMem.Core.Consolidation;
-using OllMem.Core.Extraction;
-using OllMem.Core.Reconciliation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -60,39 +57,12 @@ public static class OllMemOllamaServiceCollectionExtensions
             return new HashingEmbeddingService(dims);
         });
 
-        // Extraction degrades per call, so it is always safe to register: a
-        // fact extracted by rules is compatible with one extracted by the LLM.
-        if (options.UseChatExtraction)
-        {
-            services.TryAddSingleton<IFactExtractor>(sp => new OllamaFactExtractor(
-                sp.GetRequiredService<OllamaClient>(),
-                new RuleBasedFactExtractor(),
-                sp.GetService<ILoggerFactory>()?.CreateLogger<OllamaFactExtractor>()));
-        }
-
-        // Reconciliation and consolidation degrade per call like extraction
-        // does, so registering them is always safe: a verdict the model
-        // declines to give falls back to the deterministic rule.
-        if (options.UseChatReconciliation)
-        {
-            services.TryAddSingleton<IFactReconciler>(sp =>
-            {
-                var reconciliation = sp.GetService<ReconciliationOptions>() ?? new ReconciliationOptions();
-                return new OllamaFactReconciler(
-                    sp.GetRequiredService<OllamaClient>(),
-                    new ThresholdFactReconciler(reconciliation),
-                    reconciliation,
-                    sp.GetService<ILoggerFactory>()?.CreateLogger<OllamaFactReconciler>());
-            });
-        }
-
-        if (options.UseChatConsolidation)
-        {
-            services.TryAddSingleton<IMemoryConsolidator>(sp => new OllamaMemoryConsolidator(
-                sp.GetRequiredService<OllamaClient>(),
-                new PassThroughConsolidator(),
-                sp.GetService<ILoggerFactory>()?.CreateLogger<OllamaMemoryConsolidator>()));
-        }
+        // The chat-driven features run on whichever IChatModel was registered
+        // first: an in-process model registered before this one wins, and
+        // Ollama's chat model otherwise. Each degrades per call to its rules.
+        services.TryAddSingleton<IChatModel>(sp => sp.GetRequiredService<OllamaClient>());
+        services.AddOllMemChatModelFeatures(
+            options.UseChatExtraction, options.UseChatReconciliation, options.UseChatConsolidation);
 
         return services;
     }

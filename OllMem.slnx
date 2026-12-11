@@ -4,6 +4,7 @@
     <Project Path="src/OllMem.Core/OllMem.Core.csproj" />
     <Project Path="src/OllMem.Mcp/OllMem.Mcp.csproj" />
     <Project Path="src/OllMem.Mcp.Tools/OllMem.Mcp.Tools.csproj" />
+    <Project Path="src/OllMem.Models.LlamaCpp/OllMem.Models.LlamaCpp.csproj" />
     <Project Path="src/OllMem.Models.Ollama/OllMem.Models.Ollama.csproj" />
     <Project Path="src/OllMem.Models.Onnx/OllMem.Models.Onnx.csproj" />
     <Project Path="src/OllMem.Storage.Firestore/OllMem.Storage.Firestore.csproj" />

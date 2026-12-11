@@ -8,10 +8,13 @@ the way an agent does, and runs its Claude Code hooks as separate processes.
 dotnet build src/OllMem.Mcp -c Release
 dotnet run --project bench/OllMem.Bench -c Release -- --ollama off
 dotnet run --project bench/OllMem.Bench -c Release -- --ollama on    # needs a local Ollama with nomic-embed-text
+dotnet run --project bench/OllMem.Bench -c Release -- --onnx ~/.ollmem/models/nomic-embed-text-v1.5   # in-process
 ```
 
 Options: `--filler N` (unrelated memories written first, default 300),
 `--label NAME`, `--out DIR` (default `bench/results`, git-ignored),
+`--env K=V` (an extra server variable, repeatable — e.g.
+`OLLMEM_RECALL_WEAK_SIMILARITY=0.6` to try a threshold),
 `--mcp PATH` (an `OllMem.Mcp.dll` other than the repository build).
 
 ## What it measures
@@ -44,3 +47,14 @@ matches precision 1 and recall 1; hook blocked 3 of 3 repeats with no false
 blocks; briefing 672 tokens naming all 6 dead ends. All 4 unanswerable queries
 got a top answer not flagged weak, because `weakMatch` is judged relative to the
 top result unless `OLLMEM_RECALL_WEAK_SIMILARITY` sets an absolute floor.
+
+In-process ONNX (2026-12-11, nomic-embed-text v1.5 int8, 336 memories):
+paraphrase hit@5 18/19 (offline 12/19), all answerable hit@1 31/37, MRR 0.894;
+exact and current-value 15/15 at rank 1, no stale answers. Before calibration
+all 4 unanswerable queries still got a confident answer: this model scores
+unrelated text around 0.6, so its unanswerable queries topped out at
+0.589-0.640 while correct answers started at 0.684. With the model's
+calibrated weak floor of 0.66 (`EmbeddingCalibration`), 0 of 4 are confident
+and no correct answer is flagged weak; the same holds with 1000 filler
+memories. Four negative queries is a small sample: rerun when adding queries.
+Per-query similarities are in the JSON (`topSimilarity`, `expectedSimilarity`).

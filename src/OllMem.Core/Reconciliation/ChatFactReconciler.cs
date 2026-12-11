@@ -6,21 +6,21 @@ using OllMem.Core.Reconciliation;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace OllMem.Models.Ollama;
+namespace OllMem.Core.Reconciliation;
 
 /// <summary>
 /// LLM-backed semantic conflict detection (PRD REQ-2.2) using an open-weight
-/// chat model served by Ollama. It sees what neither an exact triple match nor
+/// chat model (Ollama, or one run in-process). It sees what neither an exact triple match nor
 /// a cosine threshold can: that "user prefers bun" retires "user uses npm",
 /// and that two differently-worded sentences assert the same thing.
 ///
 /// The deterministic threshold rule runs first and wins when it is already
 /// sure, so the model is only consulted for the genuinely ambiguous middle
-/// band. Every call degrades gracefully: if Ollama is down, times out, or
+/// band. Every call degrades gracefully: if the model is unavailable, times out, or
 /// answers with something unusable, the threshold verdict stands — which can
 /// only ever mean "store both", never a wrongly discarded fact.
 /// </summary>
-public sealed class OllamaFactReconciler : IFactReconciler
+public sealed class ChatFactReconciler : IFactReconciler
 {
     private const string SystemPrompt =
         """
@@ -49,21 +49,21 @@ public sealed class OllamaFactReconciler : IFactReconciler
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    private readonly OllamaClient _client;
+    private readonly IChatModel _client;
     private readonly IFactReconciler _fallback;
     private readonly ReconciliationOptions _options;
-    private readonly ILogger<OllamaFactReconciler> _logger;
+    private readonly ILogger<ChatFactReconciler> _logger;
 
-    public OllamaFactReconciler(
-        OllamaClient client,
+    public ChatFactReconciler(
+        IChatModel client,
         IFactReconciler fallback,
         ReconciliationOptions? options = null,
-        ILogger<OllamaFactReconciler>? logger = null)
+        ILogger<ChatFactReconciler>? logger = null)
     {
         _client = client;
         _fallback = fallback;
         _options = options ?? new ReconciliationOptions();
-        _logger = logger ?? NullLogger<OllamaFactReconciler>.Instance;
+        _logger = logger ?? NullLogger<ChatFactReconciler>.Instance;
     }
 
     public async ValueTask<ReconcileVerdict> ReconcileAsync(
@@ -102,11 +102,11 @@ public sealed class OllamaFactReconciler : IFactReconciler
             if (Parse(reply, band) is { } verdict)
                 return verdict;
 
-            _logger.LogWarning("Ollama reconciliation returned unusable output; keeping the threshold verdict.");
+            _logger.LogWarning("Chat-model reconciliation returned unusable output; keeping the threshold verdict.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Ollama reconciliation failed; keeping the threshold verdict.");
+            _logger.LogWarning(ex, "Chat-model reconciliation failed; keeping the threshold verdict.");
         }
 
         return baseline;

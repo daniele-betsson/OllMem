@@ -58,7 +58,7 @@ public sealed class OllamaModelTests
                 ]}
                 """,
         });
-        var extractor = new OllamaFactExtractor(client, new RuleBasedFactExtractor());
+        var extractor = new ChatFactExtractor(client, new RuleBasedFactExtractor());
 
         var facts = await extractor.ExtractAsync("User: we relocated to Porto last spring");
 
@@ -75,7 +75,7 @@ public sealed class OllamaModelTests
         {
             ChatContent = "Sure! Here are the facts I found: none really.",
         });
-        var extractor = new OllamaFactExtractor(client, new RuleBasedFactExtractor());
+        var extractor = new ChatFactExtractor(client, new RuleBasedFactExtractor());
 
         var facts = await extractor.ExtractAsync("User: I live in Berlin");
 
@@ -86,7 +86,7 @@ public sealed class OllamaModelTests
     public async Task Extractor_falls_back_to_rules_when_server_is_unreachable()
     {
         using var client = new OllamaClient(Options(DeadEndpoint));
-        var extractor = new OllamaFactExtractor(client, new RuleBasedFactExtractor());
+        var extractor = new ChatFactExtractor(client, new RuleBasedFactExtractor());
 
         var facts = await extractor.ExtractAsync("User: I live in Berlin");
 
@@ -110,7 +110,7 @@ public sealed class OllamaModelTests
         using var sp = services.BuildServiceProvider();
 
         Assert.IsType<OllamaEmbeddingService>(sp.GetRequiredService<IEmbeddingService>());
-        Assert.IsType<OllamaFactExtractor>(sp.GetRequiredService<IFactExtractor>());
+        Assert.IsType<ChatFactExtractor>(sp.GetRequiredService<IFactExtractor>());
     }
 
     [Fact]

@@ -2,17 +2,17 @@ using OllMem.Core.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-namespace OllMem.Models.Ollama;
+namespace OllMem.Core.Extraction;
 
 /// <summary>
 /// LLM-backed auto-extraction (PRD REQ-2.1) using an open-weight chat model
-/// served by Ollama. Unlike the rule-based baseline it handles open-domain
+/// served by Ollama or run in-process. Unlike the rule-based baseline it handles open-domain
 /// phrasing ("we relocated to Portland last spring"). Every call degrades
-/// gracefully: if Ollama is down, times out, or returns unparseable output, the
+/// gracefully: if the model is unavailable, times out, or returns unparseable output, the
 /// transcript is handed to the fallback extractor instead, so extraction never
 /// fails outright.
 /// </summary>
-public sealed class OllamaFactExtractor : IFactExtractor
+public sealed class ChatFactExtractor : IFactExtractor
 {
     private const string SystemPrompt =
         """
@@ -31,18 +31,18 @@ public sealed class OllamaFactExtractor : IFactExtractor
         - If there are no facts, respond {"facts":[]}.
         """;
 
-    private readonly OllamaClient _client;
+    private readonly IChatModel _client;
     private readonly IFactExtractor _fallback;
-    private readonly ILogger<OllamaFactExtractor> _logger;
+    private readonly ILogger<ChatFactExtractor> _logger;
 
-    public OllamaFactExtractor(
-        OllamaClient client,
+    public ChatFactExtractor(
+        IChatModel client,
         IFactExtractor fallback,
-        ILogger<OllamaFactExtractor>? logger = null)
+        ILogger<ChatFactExtractor>? logger = null)
     {
         _client = client;
         _fallback = fallback;
-        _logger = logger ?? NullLogger<OllamaFactExtractor>.Instance;
+        _logger = logger ?? NullLogger<ChatFactExtractor>.Instance;
     }
 
     public async ValueTask<IReadOnlyList<ExtractedFact>> ExtractAsync(
@@ -61,11 +61,11 @@ public sealed class OllamaFactExtractor : IFactExtractor
             if (facts is not null)
                 return facts;
 
-            _logger.LogWarning("Ollama extraction returned unparseable output; using rule-based fallback.");
+            _logger.LogWarning("Chat-model extraction returned unparseable output; using rule-based fallback.");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Ollama extraction failed; using rule-based fallback.");
+            _logger.LogWarning(ex, "Chat-model extraction failed; using rule-based fallback.");
         }
 
         return await _fallback.ExtractAsync(transcript, ct);

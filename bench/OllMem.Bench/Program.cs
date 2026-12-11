@@ -18,6 +18,9 @@ using OllMem.Bench;
 //   --mcp PATH       OllMem.Mcp.dll (default: the Release, else Debug, build)
 //   --ollama on|off  use a local Ollama for embeddings (default off: the
 //                    deterministic offline embedding)
+//   --onnx DIR       in-process ONNX embeddings from this model folder
+//   --env K=V        pass an extra variable to the server (repeatable), e.g.
+//                    OLLMEM_RECALL_WEAK_SIMILARITY=0.6 to try a threshold
 //   --filler N       unrelated memories to add first, to make the store bigger (default 300)
 //   --label NAME     names the result files (default ollama-on|offline)
 //   --out DIR        where results go (default bench/results)
@@ -37,15 +40,21 @@ var env = new Dictionary<string, string>
     ["OLLMEM_OLLAMA"] = options.Ollama ? "on" : "off",
     ["OLLMEM_OWNER"] = Owner,
 };
+if (options.OnnxDir is not null)
+    env["OLLMEM_ONNX_MODEL_DIR"] = options.OnnxDir;
+foreach (var (k, v) in options.Env)
+    env[k] = v;
+var embeddingsLabel = options.OnnxDir is not null ? "onnx" : options.Ollama ? "ollama" : "offline";
 
 Console.WriteLine($"ollmem-bench: {mcpDll}");
-Console.WriteLine($"store {env["OLLMEM_SQLITE_PATH"]}, embeddings {(options.Ollama ? "Ollama" : "offline")}, filler {options.Filler}");
+Console.WriteLine($"store {env["OLLMEM_SQLITE_PATH"]}, embeddings {embeddingsLabel}, filler {options.Filler}");
 
 var report = new JsonObject
 {
     ["label"] = options.Label,
     ["startedAt"] = DateTimeOffset.UtcNow.ToString("O"),
-    ["embeddings"] = options.Ollama ? "ollama" : "offline",
+    ["embeddings"] = embeddingsLabel,
+    ["env"] = new JsonObject(options.Env.Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)kv.Value))),
     ["filler"] = options.Filler,
 };
 
@@ -148,6 +157,7 @@ static async Task<JsonObject> RecallSuiteAsync(McpClient mcp, int filler)
             Weak = x["weakMatch"]?.GetValue<bool>() == true,
             Lexical = x["lexicalMatch"]?.GetValue<bool>() == true,
             DeadEnd = x["deadEndWarning"]?.GetValue<bool>() == true,
+            Similarity = x["similarity"]?.GetValue<double>() ?? 0,
         }).Where(x => !x.DeadEnd).ToList();
 
         var rank = results.FindIndex(x => x.Key is not null && expect.Contains(x.Key)) + 1;
@@ -177,6 +187,10 @@ static async Task<JsonObject> RecallSuiteAsync(McpClient mcp, int filler)
             ["rank"] = rank,
             ["top"] = results.FirstOrDefault()?.Key,
             ["topWeak"] = results.FirstOrDefault()?.Weak,
+            ["topSimilarity"] = results.FirstOrDefault()?.Similarity,
+            ["secondSimilarity"] = results.Skip(1).FirstOrDefault()?.Similarity,
+            ["expectedSimilarity"] = rank > 0 ? results[rank - 1].Similarity : null,
+            ["weakFlags"] = new JsonArray(results.Select(x => (JsonNode)x.Weak).ToArray()),
             ["ms"] = Math.Round(r.Milliseconds, 1),
         });
     }
@@ -472,13 +486,16 @@ internal sealed class KindStats
     };
 }
 
-internal sealed record Options(string? Mcp, bool Ollama, int Filler, string Label, string? Out)
+internal sealed record Options(
+    string? Mcp, bool Ollama, int Filler, string Label, string? Out, string? OnnxDir, Dictionary<string, string> Env)
 {
     public static Options Parse(string[] args)
     {
         string? mcp = null, label = null, @out = null;
         var ollama = false;
         var filler = 300;
+        string? onnx = null;
+        var env = new Dictionary<string, string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -488,10 +505,15 @@ internal sealed record Options(string? Mcp, bool Ollama, int Filler, string Labe
                 case "--filler": filler = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                 case "--label": label = args[++i]; break;
                 case "--out": @out = args[++i]; break;
+                case "--onnx": onnx = args[++i]; break;
+                case "--env":
+                    var kv = args[++i].Split('=', 2);
+                    env[kv[0]] = kv[1];
+                    break;
                 default: throw new ArgumentException($"unknown option {args[i]}");
             }
         }
 
-        return new Options(mcp, ollama, filler, label ?? (ollama ? "ollama" : "offline"), @out);
+        return new Options(mcp, ollama, filler, label ?? (onnx is not null ? "onnx" : ollama ? "ollama" : "offline"), @out, onnx, env);
     }
 }

@@ -4,7 +4,9 @@
 # Walks you through a complete user installation:
 #   1. how you want to use OllMem   — MCP server, HTTP API, or both
 #   2. dependencies                 — .NET 10 SDK (and Ollama / git when needed)
-#   3. how memories are matched     — simple keyword matching, or LLM matching via Ollama
+#   3. how memories are understood  — models via Ollama, models in-process (no
+#                                     server: ONNX + llama.cpp), a mix of both,
+#                                     or simple keyword matching and rules
 #   4. where memories live          — in-memory, SQLite, a git-synced repo,
 #                                     or Google Cloud Firestore
 #   5. (optional) cloud deployment  — with Firestore persistence the HTTP API
@@ -77,10 +79,21 @@ Options:
   --prefix PATH              Install directory            (default: ~/.ollmem)
   --port N                   HTTP API port                (default: 5021)
   --require-signature        Require Ed25519-signed API requests
-  --matching llm|simple      LLM matching via Ollama, or keyword matching
+  --matching ollama|local|simple|custom
+                             How memories are understood: models on an Ollama
+                             server (ollama, alias llm), models in-process with
+                             no server (local: ONNX embeddings + llama.cpp chat),
+                             keyword matching and rules (simple), or custom
+  --embeddings ollama|onnx|simple   Meaning search backend (implies custom)
+  --chat ollama|llamacpp|none       Fact-extraction backend (implies custom)
   --ollama-endpoint URL      Ollama server                (default: http://localhost:11434)
-  --embed-model NAME         Embedding model              (default: nomic-embed-text)
-  --chat-model NAME          Fact-extraction model        (default: llama3.2)
+  --embed-model NAME         Ollama embedding model       (default: nomic-embed-text)
+  --chat-model NAME          Ollama chat model            (default: llama3.2)
+  --onnx-variant int8|fp32   In-process embedding model   (default: int8, 137 MB)
+  --llamacpp-model SPEC      In-process chat model: ollama:<name>[:<tag>] (a model
+                             Ollama already downloaded), a .gguf path, or download
+                             (default: ollama:<chat model> if present, else download)
+  --no-reembed               Don't re-embed stored memories after a search-model switch
   --persistence sqlite|git|firestore|memory   Where memories live
   --sqlite-path PATH         SQLite database file         (default: <prefix>/data/ollmem.db)
   --git-path PATH            Local memory repo            (default: <prefix>/memory)
@@ -103,7 +116,8 @@ Options:
                              (default: every one found on this machine)
   --no-hooks                 Don't install any agent hooks
   --yes, -y                  Non-interactive: never prompt, use flags/defaults
-                             (requires --mode, --matching and --persistence)
+                             (requires --mode, --matching (or --embeddings and
+                             --chat) and --persistence)
   --uninstall                Remove an installation (honours --prefix, --yes)
   --purge                    With --uninstall: also delete memories, config
                              and the master key
@@ -117,6 +131,7 @@ EOF
 
 OPT_MODE=""; OPT_PREFIX=""; OPT_PORT=""; OPT_MATCHING=""
 OPT_OLLAMA_ENDPOINT=""; OPT_EMBED_MODEL=""; OPT_CHAT_MODEL=""
+OPT_EMBEDDINGS=""; OPT_CHAT=""; OPT_ONNX_VARIANT=""; OPT_LLAMACPP_MODEL=""; OPT_NO_REEMBED=false
 OPT_PERSISTENCE=""; OPT_SQLITE_PATH=""; OPT_GIT_PATH=""; OPT_GIT_REMOTE=""
 OPT_GIT_BRANCH=""; OPT_GIT_SYNC=""; OPT_MASTER_KEY=""
 OPT_FIRESTORE_PROJECT=""; OPT_FIRESTORE_DATABASE=""; OPT_FIRESTORE_CREDENTIALS=""
@@ -134,6 +149,11 @@ while [ $# -gt 0 ]; do
     --ollama-endpoint) OPT_OLLAMA_ENDPOINT=${2:?--ollama-endpoint needs a value}; shift 2 ;;
     --embed-model)     OPT_EMBED_MODEL=${2:?--embed-model needs a value}; shift 2 ;;
     --chat-model)      OPT_CHAT_MODEL=${2:?--chat-model needs a value}; shift 2 ;;
+    --embeddings)      OPT_EMBEDDINGS=${2:?--embeddings needs a value}; shift 2 ;;
+    --chat)            OPT_CHAT=${2:?--chat needs a value}; shift 2 ;;
+    --onnx-variant)    OPT_ONNX_VARIANT=${2:?--onnx-variant needs a value}; shift 2 ;;
+    --llamacpp-model)  OPT_LLAMACPP_MODEL=${2:?--llamacpp-model needs a value}; shift 2 ;;
+    --no-reembed)      OPT_NO_REEMBED=true; shift ;;
     --persistence)     OPT_PERSISTENCE=${2:?--persistence needs a value}; shift 2 ;;
     --sqlite-path)     OPT_SQLITE_PATH=${2:?--sqlite-path needs a value}; shift 2 ;;
     --git-path)        OPT_GIT_PATH=${2:?--git-path needs a value}; shift 2 ;;
@@ -477,7 +497,8 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 if $NONINTERACTIVE; then
   [ -n "$OPT_MODE" ]        || die "--yes needs --mode mcp|api|both"
-  [ -n "$OPT_MATCHING" ]    || die "--yes needs --matching llm|simple"
+  [ -n "$OPT_MATCHING" ] || { [ -n "$OPT_EMBEDDINGS" ] && [ -n "$OPT_CHAT" ]; } \
+    || die "--yes needs --matching ollama|local|simple (or --embeddings and --chat)"
   [ -n "$OPT_PERSISTENCE" ] || die "--yes needs --persistence sqlite|git|firestore|memory"
 fi
 
@@ -529,6 +550,7 @@ API_PORT=5021
 REQUIRE_SIGNATURE=$OPT_REQUIRE_SIGNATURE
 if $INSTALL_API; then
   if [ -n "$OPT_PORT" ]; then API_PORT=$OPT_PORT; else ask API_PORT "Port for the HTTP API" "5021"; fi
+  [[ "$API_PORT" =~ ^[0-9]+$ ]] && [ "$API_PORT" -ge 1 ] && [ "$API_PORT" -le 65535 ] || die "not a port number: $API_PORT"
   if ! $REQUIRE_SIGNATURE; then
     if confirm "Require Ed25519-signed API requests (advanced — off means the API trusts local callers)?" n; then
       REQUIRE_SIGNATURE=true
@@ -537,30 +559,11 @@ if $INSTALL_API; then
 fi
 
 # ---------------------------------------------------------------------------
-# 2. How should memories be matched?
+# 2. How should memories be understood? (models — see scripts/model-setup.sh)
 # ---------------------------------------------------------------------------
 
-if [ -n "$OPT_MATCHING" ]; then
-  case "$OPT_MATCHING" in
-    llm|ollama) MATCHING=1 ;; simple) MATCHING=2 ;;
-    *) die "--matching must be llm or simple" ;;
-  esac
-else
-  choose MATCHING "How should OllMem match memories?" \
-    "LLM matching (Ollama) — matches by meaning: 'where is home?' finds 'lives in Berlin' (recommended)" \
-    "Simple matching       — built-in keyword matching, no models, fully offline"
-fi
-
-USE_OLLAMA=false
-OLLAMA_ENDPOINT=${OPT_OLLAMA_ENDPOINT:-http://localhost:11434}
-EMBED_MODEL=${OPT_EMBED_MODEL:-nomic-embed-text}
-CHAT_MODEL=${OPT_CHAT_MODEL:-llama3.2}
-if [ "$MATCHING" = 1 ]; then
-  USE_OLLAMA=true
-  [ -n "$OPT_OLLAMA_ENDPOINT" ] || ask OLLAMA_ENDPOINT "Ollama endpoint" "$OLLAMA_ENDPOINT"
-  [ -n "$OPT_EMBED_MODEL" ]     || ask EMBED_MODEL "Embedding model (meaning-fingerprints, ~270 MB)" "$EMBED_MODEL"
-  [ -n "$OPT_CHAT_MODEL" ]      || ask CHAT_MODEL "Chat model (fact extraction, ~2 GB)" "$CHAT_MODEL"
-fi
+. "$REPO_ROOT/scripts/model-setup.sh"
+models_choose
 
 # ---------------------------------------------------------------------------
 # 3. Where should memories live?
@@ -819,7 +822,7 @@ else
   fi
 fi
 
-# Ollama — only when LLM matching was chosen. Never auto-installed under --yes.
+# Ollama — only when a model runs on it. Never auto-installed under --yes.
 if $USE_OLLAMA; then
   if curl -fsS --max-time 3 "$OLLAMA_ENDPOINT/api/tags" >/dev/null 2>&1; then
     note "Ollama server reachable at $OLLAMA_ENDPOINT"
@@ -827,7 +830,7 @@ if $USE_OLLAMA; then
     note "Ollama is installed but not running — start it with: ollama serve"
   elif $NONINTERACTIVE; then
     warn "no Ollama server at $OLLAMA_ENDPOINT — install it from https://ollama.com/download"
-    warn "OllMem falls back to simple matching whenever Ollama is unreachable."
+    warn "OllMem falls back to its built-in matching whenever Ollama is unreachable."
   else
     warn "no Ollama server at $OLLAMA_ENDPOINT and no 'ollama' command found"
     case "$OLLAMA_ENDPOINT" in
@@ -838,7 +841,7 @@ if $USE_OLLAMA; then
           brew install ollama
         else
           note "install it from https://ollama.com/download and re-run, or continue:"
-          note "OllMem falls back to simple matching whenever Ollama is unreachable."
+          note "OllMem falls back to its built-in matching whenever Ollama is unreachable."
           confirm "Continue without installing Ollama?" || die "aborted"
         fi
         ;;
@@ -852,14 +855,18 @@ if $USE_OLLAMA; then
   if ! $NONINTERACTIVE && command -v ollama >/dev/null 2>&1; then
     case "$OLLAMA_ENDPOINT" in
       http://localhost*|http://127.0.0.1*)
-        if confirm "Download the models now ($EMBED_MODEL, $CHAT_MODEL)?"; then
+        OLLAMA_PULLS=()
+        [ "$EMBED_BACKEND" = ollama ] && OLLAMA_PULLS+=("$EMBED_MODEL")
+        [ "$CHAT_BACKEND" = ollama ] && OLLAMA_PULLS+=("$CHAT_MODEL")
+        if confirm "Download the Ollama models now (${OLLAMA_PULLS[*]})?"; then
           if ! curl -fsS --max-time 3 "$OLLAMA_ENDPOINT/api/tags" >/dev/null 2>&1; then
             note "starting ollama in the background..."
             (ollama serve >/dev/null 2>&1 &)
             sleep 3
           fi
-          ollama pull "$EMBED_MODEL" || warn "could not pull $EMBED_MODEL — run 'ollama pull $EMBED_MODEL' later"
-          ollama pull "$CHAT_MODEL"  || warn "could not pull $CHAT_MODEL — run 'ollama pull $CHAT_MODEL' later"
+          for model in "${OLLAMA_PULLS[@]}"; do
+            ollama pull "$model" || warn "could not pull $model — run 'ollama pull $model' later"
+          done
         fi
         ;;
     esac
@@ -891,8 +898,9 @@ if [ -f "$ENV_FILE" ]; then
 fi
 info "Writing configuration to $ENV_FILE"
 
-# Ollama is pinned explicitly (true/false) so a temporarily-stopped Ollama
-# can't silently switch a persistent database to a different embedding space
+# The model block comes from scripts/model-setup.sh. Ollama is pinned
+# explicitly (on/off) so a temporarily-stopped Ollama can't silently switch a
+# persistent database to a different embedding space
 # (see docs/user-guide/configuration.md).
 {
   echo "# OllMem configuration — generated by install.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -939,21 +947,7 @@ info "Writing configuration to $ENV_FILE"
       ;;
   esac
   echo
-  if $USE_OLLAMA; then
-    echo "# Matching: LLM via Ollama (pinned on)"
-    echo "OLLMEM_OLLAMA='on'"
-    echo "OllMem__Ollama__Enabled='true'"
-    echo "OLLMEM_OLLAMA_ENDPOINT='$OLLAMA_ENDPOINT'"
-    echo "OllMem__Ollama__Endpoint='$OLLAMA_ENDPOINT'"
-    echo "OLLMEM_OLLAMA_EMBED_MODEL='$EMBED_MODEL'"
-    echo "OllMem__Ollama__EmbeddingModel='$EMBED_MODEL'"
-    echo "OLLMEM_OLLAMA_CHAT_MODEL='$CHAT_MODEL'"
-    echo "OllMem__Ollama__ChatModel='$CHAT_MODEL'"
-  else
-    echo "# Matching: simple built-in keyword matching (Ollama pinned off)"
-    echo "OLLMEM_OLLAMA='off'"
-    echo "OllMem__Ollama__Enabled='false'"
-  fi
+  models_env_block
   if $INSTALL_API; then
     echo
     echo "# HTTP API listen address"
@@ -967,6 +961,11 @@ info "Writing configuration to $ENV_FILE"
   fi
 } > "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+
+# The in-process models, and memories already stored under another search
+# model (a re-run that switched backends).
+models_fetch
+$PERSISTENT && models_offer_reembed
 
 # ---------------------------------------------------------------------------
 # 7. Launchers
@@ -1403,11 +1402,7 @@ case "$PERSISTENCE" in
   3) echo "  Persistence:   Firestore → project $FIRESTORE_PROJECT (database: $FIRESTORE_DATABASE)" ;;
   4) echo "  Persistence:   in-memory (nothing survives a restart)" ;;
 esac
-if $USE_OLLAMA; then
-  echo "  Matching:      LLM via Ollama ($OLLAMA_ENDPOINT — $EMBED_MODEL / $CHAT_MODEL)"
-else
-  echo "  Matching:      simple keyword matching"
-fi
+models_summary
 if $INSTALL_API && $INSTALL_MCP; then
   echo "  Smoke test:    API $SMOKE_API, MCP $SMOKE_MCP"
 elif $INSTALL_API; then

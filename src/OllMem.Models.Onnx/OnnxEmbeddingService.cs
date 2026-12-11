@@ -67,6 +67,10 @@ public sealed class OnnxEmbeddingService : IEmbeddingService, IDisposable
     /// <inheritdoc />
     public int Dimensions { get; }
 
+    /// <inheritdoc />
+    public OllMem.Core.Embeddings.EmbeddingCalibration Calibration =>
+        new(_options.WeakSimilarity, _options.DuplicateSimilarity);
+
     /// <summary>The model folder's name, e.g. <c>nomic-embed-text-v1.5</c>, for health reports.</summary>
     public string ModelName { get; }
 

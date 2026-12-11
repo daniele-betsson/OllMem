@@ -5,6 +5,7 @@ using OllMem.Core;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
 using OllMem.Models.Ollama;
+using OllMem.Models.LlamaCpp;
 using OllMem.Models.Onnx;
 using OllMem.Storage.Firestore;
 using OllMem.Storage.Git;
@@ -42,6 +43,12 @@ else if (!string.IsNullOrWhiteSpace(sqlitePath))
 // wins over Ollama for embeddings; extraction stays with Ollama or the rules.
 builder.Services.AddOllMemOnnxEmbeddings(o =>
     builder.Configuration.GetSection("OllMem:Onnx").Bind(o));
+
+// In-process chat (llama.cpp): off unless OllMem:LlamaCpp:Model names a GGUF
+// file or a model Ollama has pulled ("ollama:llama3.2"). Registered before
+// Ollama, so it wins for extraction, contradiction checks and consolidation.
+builder.Services.AddOllMemLlamaCppChat(o =>
+    builder.Configuration.GetSection("OllMem:LlamaCpp").Bind(o));
 
 // Free, open-source model backend (local Ollama) — enabled by default, no API
 // key needed. If no Ollama server is running, OllMem keeps its deterministic

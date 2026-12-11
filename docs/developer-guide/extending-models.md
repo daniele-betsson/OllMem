@@ -5,7 +5,7 @@ OllMem needs models for two jobs, each behind one small interface:
 | Job | Interface | Offline default | Shipped backend |
 |-----|-----------|-----------------|-----------------|
 | Embeddings (semantic recall) | `IEmbeddingService` | `HashingEmbeddingService` | `OllamaEmbeddingService`, `OnnxEmbeddingService` (in-process) |
-| Fact extraction (transcript → facts) | `IFactExtractor` | `RuleBasedFactExtractor` | `OllamaFactExtractor` |
+| Fact extraction (transcript → facts) | `IFactExtractor` | `RuleBasedFactExtractor` | `ChatFactExtractor` on any `IChatModel`: `OllamaClient`, `LlamaCppChatModel` (in-process) |
 
 Because the core registers its defaults with `TryAdd*`, replacing a model
 backend is always the same move: **register your implementation before
@@ -18,6 +18,15 @@ model it hosts behind the same two endpoints (`/api/embed`, `/api/chat`), so
 switching to `qwen2.5`, `mistral`, `mxbai-embed-large`, or anything else you
 `ollama pull` is pure configuration —
 see [Configuration → Models](../user-guide/configuration.md#the-brain-model-settings).
+
+For the chat features (extraction, contradiction checks, consolidation) the
+seam is `IChatModel` (`OllMem.Core/Abstractions/IChatModel.cs`): one
+`ChatAsync(system, user, jsonMode)` call. `ChatFactExtractor`,
+`ChatFactReconciler` and `ChatMemoryConsolidator` in Core hold the prompts and
+the fallbacks, so a new chat backend only implements that call and registers
+itself with `services.TryAddSingleton<IChatModel>(...)` plus
+`services.AddOllMemChatModelFeatures()`. `OllMem.Models.LlamaCpp` does exactly
+that to run a GGUF model in-process with llama.cpp.
 
 Nor do you need code to run embeddings without a server:
 `OllMem.Models.Onnx` runs nomic-embed-text in-process on ONNX Runtime (any
@@ -118,7 +127,7 @@ Requirements:
   subject+predicate supersedes the earlier one.
 - Prefer to **degrade, not throw**. Unlike embeddings, extraction is safe to
   fall back per call — a fact extracted by rules is fully compatible with one
-  extracted by an LLM. `OllamaFactExtractor` wraps `RuleBasedFactExtractor`
+  extracted by an LLM. `ChatFactExtractor` wraps `RuleBasedFactExtractor`
   and hands the transcript to it whenever the model is down, times out, or
   returns unusable output. Copy that pattern:
 
@@ -180,7 +189,7 @@ ValueTask<ReconcileVerdict> ReconcileAsync(
   verdict pointing anywhere else.
 - **Be conservative when unsure.** `Unrelated` only ever costs a duplicate;
   a wrong `Supersedes` retires a fact the user still needed.
-- `OllamaFactReconciler` runs `ThresholdFactReconciler` first and only asks
+- `ChatFactReconciler` runs `ThresholdFactReconciler` first and only asks
   the model about the ambiguous middle band, then falls back to that verdict
   on any failure. Copy that layering.
 

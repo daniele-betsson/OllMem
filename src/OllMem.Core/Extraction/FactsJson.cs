@@ -2,7 +2,7 @@ using System.Text.Json;
 using OllMem.Core.Abstractions;
 using OllMem.Core.Domain;
 
-namespace OllMem.Models.Ollama;
+namespace OllMem.Core.Extraction;
 
 /// <summary>
 /// The <c>{"facts":[{statement, subject, predicate, object}]}</c> envelope both

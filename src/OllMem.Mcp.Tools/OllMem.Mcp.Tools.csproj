@@ -6,6 +6,7 @@
     <ProjectReference Include="..\OllMem.Core\OllMem.Core.csproj" />
     <ProjectReference Include="..\OllMem.Models.Ollama\OllMem.Models.Ollama.csproj" />
     <ProjectReference Include="..\OllMem.Models.Onnx\OllMem.Models.Onnx.csproj" />
+    <ProjectReference Include="..\OllMem.Models.LlamaCpp\OllMem.Models.LlamaCpp.csproj" />
   </ItemGroup>
 
   <ItemGroup>

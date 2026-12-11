@@ -56,7 +56,9 @@ public static class OllMemServiceCollectionExtensions
         // Semantic conflict resolution and session consolidation. Both default
         // to deterministic offline implementations; the Ollama backend
         // overrides them when a model is available.
-        services.TryAddSingleton(options.Reconciliation);
+        // The duplicate threshold never drops below what the embedding model
+        // is calibrated for (see EmbeddingCalibration).
+        services.TryAddSingleton(sp => Calibrated(options.Reconciliation, sp.GetService<IEmbeddingService>()));
         services.TryAddSingleton<IFactReconciler>(
             sp => new ThresholdFactReconciler(sp.GetRequiredService<ReconciliationOptions>()));
         services.TryAddSingleton<IMemoryConsolidator, PassThroughConsolidator>();
@@ -65,6 +67,21 @@ public static class OllMemServiceCollectionExtensions
         services.TryAddSingleton<IMemoryEngine, OllMemMemoryEngine>();
 
         return services;
+    }
+
+    private static ReconciliationOptions Calibrated(ReconciliationOptions configured, IEmbeddingService? embeddings)
+    {
+        var floor = embeddings?.Calibration?.DuplicateSimilarity ?? 0;
+        if (floor <= configured.DuplicateSimilarity)
+            return configured;
+
+        return new ReconciliationOptions
+        {
+            DuplicateSimilarity = floor,
+            CandidateSimilarity = Math.Min(configured.CandidateSimilarity, floor),
+            AutoSupersedeConfidence = configured.AutoSupersedeConfidence,
+            MaxCandidates = configured.MaxCandidates,
+        };
     }
 
     private static AesGcmPayloadCipher CreateCipher(OllMemOptions options)

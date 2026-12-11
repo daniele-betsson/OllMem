@@ -20,4 +20,10 @@ public interface IEmbeddingService
     /// embed both the same way, which is the default.
     /// </summary>
     ValueTask<float[]> EmbedQueryAsync(string query, CancellationToken ct = default) => EmbedAsync(query, ct);
+
+    /// <summary>
+    /// Thresholds measured for this model's similarity scale, or null to use
+    /// the configured ones unchanged (the default).
+    /// </summary>
+    Embeddings.EmbeddingCalibration? Calibration => null;
 }

@@ -653,12 +653,24 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         };
     }
 
+    /// <summary>
+    /// The absolute weakMatch floor in force: the configured one when set,
+    /// otherwise the embedding model's own calibration, otherwise none.
+    /// </summary>
+    public double EffectiveWeakSimilarity =>
+        _recall.WeakSimilarity > 0 ? _recall.WeakSimilarity : _embeddings.Calibration?.WeakSimilarity ?? 0;
+
+    /// <summary>The stricter of a requested duplicate threshold and the embedding model's calibrated floor.</summary>
+    private double EffectiveDuplicateSimilarity(double requested) =>
+        Math.Max(requested, _embeddings.Calibration?.DuplicateSimilarity ?? 0);
+
     private List<ScoredMemory> FlagWeakMatches(List<ScoredMemory> ranked, double best)
     {
         if (ranked.Count == 0)
             return ranked;
 
         var relativeFloor = _recall.WeakRelativeToTop > 0 ? best * _recall.WeakRelativeToTop : 0;
+        var absoluteFloor = EffectiveWeakSimilarity;
 
         return ranked
             .Select(s => s with
@@ -666,7 +678,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                 // Containing every distinctive query term makes a memory an
                 // answer even when the embedding scores it low.
                 WeakMatch = !s.LexicalMatch
-                    && (s.Similarity < _recall.WeakSimilarity || s.Similarity < relativeFloor),
+                    && (s.Similarity < absoluteFloor || s.Similarity < relativeFloor),
             })
             .ToList();
     }

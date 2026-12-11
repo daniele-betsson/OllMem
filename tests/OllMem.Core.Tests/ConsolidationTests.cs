@@ -208,7 +208,7 @@ public class ConsolidationTests
             });
 
         var (engine, _, _, session, agent) = await SessionAsync(
-            new OllamaMemoryConsolidator(client, new PassThroughConsolidator()));
+            new ChatMemoryConsolidator(client, new PassThroughConsolidator()));
 
         var result = await engine.ConsolidateAsync(session, agent);
 
@@ -234,7 +234,7 @@ public class ConsolidationTests
             new FakeOllamaHandler { ChatContent = "I had a look and, honestly, it's hard to say." });
 
         var (engine, _, _, session, agent) = await SessionAsync(
-            new OllamaMemoryConsolidator(client, new PassThroughConsolidator()));
+            new ChatMemoryConsolidator(client, new PassThroughConsolidator()));
 
         var result = await engine.ConsolidateAsync(session, agent);
 

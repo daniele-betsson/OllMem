@@ -10,6 +10,7 @@ using OllMem.Core.Extraction;
 using OllMem.Core.Retrieval;
 using OllMem.Core.Security;
 using OllMem.Core.Storage;
+using OllMem.Core.Models;
 using OllMem.Models.Onnx;
 
 namespace OllMem.Core.Tests;
@@ -291,9 +292,9 @@ public sealed class OnnxEmbeddingTests : IDisposable
         }
     }
 
-    private static OnnxModelVariant Variant(byte[] model, string? sha = null) => new(
+    private static ModelDownload Variant(byte[] model, string? sha = null) => new(
         "test", "org/model", "abc123",
-        [new OnnxModelFile("onnx/model.onnx", "model.onnx", model.Length,
+        [new ModelFile("onnx/model.onnx", "model.onnx", model.Length,
             sha ?? Convert.ToHexStringLower(SHA256.HashData(model)))]);
 
     [Fact]
@@ -301,7 +302,7 @@ public sealed class OnnxEmbeddingTests : IDisposable
     {
         var model = "model bytes"u8.ToArray();
         var hub = new FakeHub(new() { ["onnx/model.onnx"] = model });
-        var downloader = new OnnxModelDownloader(new HttpClient(hub), TextWriter.Null);
+        var downloader = new ModelDownloader(new HttpClient(hub), TextWriter.Null);
 
         await downloader.PullAsync(Variant(model), _dir, "https://hub.test");
 
@@ -318,7 +319,7 @@ public sealed class OnnxEmbeddingTests : IDisposable
     {
         var model = "tampered"u8.ToArray();
         var hub = new FakeHub(new() { ["onnx/model.onnx"] = model });
-        var downloader = new OnnxModelDownloader(new HttpClient(hub), TextWriter.Null);
+        var downloader = new ModelDownloader(new HttpClient(hub), TextWriter.Null);
 
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             downloader.PullAsync(Variant(model, sha: new string('0', 64)), _dir, "https://hub.test"));

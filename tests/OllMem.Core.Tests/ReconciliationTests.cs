@@ -95,7 +95,7 @@ public class ReconciliationTests
             new ReconciliationOptions { DuplicateSimilarity = 0.5, CandidateSimilarity = 0.8 }));
     }
 
-    // ---- OllamaFactReconciler ----------------------------------------------
+    // ---- ChatFactReconciler ----------------------------------------------
 
     private static OllamaOptions Options(string endpoint = "http://fake-ollama") => new()
     {
@@ -117,7 +117,7 @@ public class ReconciliationTests
         {
             ChatContent = """{"verdict":"supersedes","candidate":1,"reason":"changed package manager"}""",
         });
-        var reconciler = new OllamaFactReconciler(client, new ThresholdFactReconciler(Band), Band);
+        var reconciler = new ChatFactReconciler(client, new ThresholdFactReconciler(Band), Band);
         var candidate = await CandidateAsync("User uses npm", predicate: "uses");
 
         var verdict = await reconciler.ReconcileAsync(
@@ -138,7 +138,7 @@ public class ReconciliationTests
             ChatContent = """{"verdict":"supersedes","candidate":1,"reason":"should not be asked"}""",
         };
         using var client = new OllamaClient(Options(), handler);
-        var reconciler = new OllamaFactReconciler(client, new ThresholdFactReconciler(Band), Band);
+        var reconciler = new ChatFactReconciler(client, new ThresholdFactReconciler(Band), Band);
         var candidate = await CandidateAsync("User likes coffee");
 
         var verdict = await reconciler.ReconcileAsync(
@@ -158,7 +158,7 @@ public class ReconciliationTests
             ChatContent = """{"verdict":"supersedes","candidate":1,"reason":"should not be asked"}""",
         };
         using var client = new OllamaClient(Options(), handler);
-        var reconciler = new OllamaFactReconciler(client, new ThresholdFactReconciler(Band), Band);
+        var reconciler = new ChatFactReconciler(client, new ThresholdFactReconciler(Band), Band);
         var candidate = await CandidateAsync("User likes coffee");
 
         var verdict = await reconciler.ReconcileAsync(
@@ -178,7 +178,7 @@ public class ReconciliationTests
     public async Task Llm_falls_back_when_the_reply_is_unusable(string reply)
     {
         using var client = new OllamaClient(Options(), new FakeOllamaHandler { ChatContent = reply });
-        var reconciler = new OllamaFactReconciler(client, new ThresholdFactReconciler(Band), Band);
+        var reconciler = new ChatFactReconciler(client, new ThresholdFactReconciler(Band), Band);
         var candidate = await CandidateAsync("User uses npm", predicate: "uses");
 
         var verdict = await reconciler.ReconcileAsync(
@@ -195,7 +195,7 @@ public class ReconciliationTests
     {
         // Nothing listens here; the probe fails immediately.
         using var client = new OllamaClient(Options("http://127.0.0.1:1"));
-        var reconciler = new OllamaFactReconciler(client, new ThresholdFactReconciler(Band), Band);
+        var reconciler = new ChatFactReconciler(client, new ThresholdFactReconciler(Band), Band);
         var candidate = await CandidateAsync("User likes coffee");
 
         var verdict = await reconciler.ReconcileAsync(
@@ -228,7 +228,7 @@ public class ReconciliationTests
             ChatContent = """{"verdict":"supersedes","candidate":1,"confidence":0.95,"reason":"changed package manager"}""",
         });
         var (engine, clock, _) = EngineFactory.Create(
-            reconciler: new OllamaFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
+            reconciler: new ChatFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
             reconciliation: EngineBand);
         var ns = EngineFactory.UserNamespace();
 
@@ -260,7 +260,7 @@ public class ReconciliationTests
     {
         using var client = new OllamaClient(Options(), new FakeOllamaHandler { ChatContent = reply });
         var (engine, _, _) = EngineFactory.Create(
-            reconciler: new OllamaFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
+            reconciler: new ChatFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
             reconciliation: EngineBand);
         var ns = EngineFactory.UserNamespace();
 
@@ -286,7 +286,7 @@ public class ReconciliationTests
             ChatContent = """{"verdict":"unrelated","reason":"different attributes"}""",
         });
         var (engine, _, _) = EngineFactory.Create(
-            reconciler: new OllamaFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
+            reconciler: new ChatFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
             reconciliation: EngineBand);
         var ns = EngineFactory.UserNamespace();
 

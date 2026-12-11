@@ -87,6 +87,10 @@ public sealed class ThresholdFactReconciler : IFactReconciler
             if (candidate.Similarity < _options.DuplicateSimilarity)
                 continue;
 
+            // Different numbers make it an update (or a different fact), never a repeat.
+            if (FactNumbers.Differ(statement, candidate.Node.Statement))
+                continue;
+
             if (best is null || candidate.Similarity > best.Value.Similarity)
                 best = candidate;
         }

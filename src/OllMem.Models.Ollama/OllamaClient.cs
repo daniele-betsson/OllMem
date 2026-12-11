@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OllMem.Core.Abstractions;
 
 namespace OllMem.Models.Ollama;
 
@@ -10,7 +11,7 @@ namespace OllMem.Models.Ollama;
 /// so this single client works unchanged no matter which open-source model tags
 /// are configured — swapping models is configuration, not code.
 /// </summary>
-public sealed class OllamaClient : IDisposable
+public sealed class OllamaClient : IChatModel, IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -33,6 +34,9 @@ public sealed class OllamaClient : IDisposable
     /// (embeddings from different models live in incompatible vector spaces).
     /// </summary>
     public bool IsAvailable => _available.Value;
+
+    /// <inheritdoc />
+    public string Name => $"ollama:{_options.ChatModel}";
 
     private bool Probe()
     {

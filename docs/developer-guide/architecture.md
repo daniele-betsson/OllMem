@@ -24,6 +24,7 @@ OllMem.sln
 │  │  └─ Engine/                  OllMemMemoryEngine (orchestrator) + NamespaceAffinityScorer
 │  ├─ OllMem.Models.Ollama/        Model backend: local Ollama server (embeddings + extraction)
 │  ├─ OllMem.Models.Onnx/          In-process embeddings on ONNX Runtime (no model server)
+│  ├─ OllMem.Models.LlamaCpp/      In-process chat model on llama.cpp (GGUF, Metal or CPU)
 │  ├─ OllMem.Storage.Firestore/    Google Cloud Firestore-backed persistent stores (cloud memory)
 │  ├─ OllMem.Storage.Git/          Git-synced persistent stores (shared memory across machines)
 │  ├─ OllMem.Storage.Sqlite/       SQLite-backed persistent stores
@@ -53,9 +54,10 @@ the stack is untouched.
 | Interface | Role | Offline default | Ships in this repo |
 |-----------|------|-----------------|--------------------|
 | `IEmbeddingService` | text → L2-normalised vector | `HashingEmbeddingService` | `OllamaEmbeddingService`, `OnnxEmbeddingService` |
-| `IFactExtractor` | transcript → candidate facts | `RuleBasedFactExtractor` | `OllamaFactExtractor` |
-| `IFactReconciler` | does a new fact duplicate or contradict an existing one? | `ThresholdFactReconciler` | `OllamaFactReconciler` |
-| `IMemoryConsolidator` | a session's memories → the facts worth keeping | `PassThroughConsolidator` | `OllamaMemoryConsolidator` |
+| `IChatModel` | system + user message → reply (JSON on request) | none: the chat features below fall back to their rules | `OllamaClient`, `LlamaCppChatModel` (in-process) |
+| `IFactExtractor` | transcript → candidate facts | `RuleBasedFactExtractor` | `ChatFactExtractor` (on an `IChatModel`) |
+| `IFactReconciler` | does a new fact duplicate or contradict an existing one? | `ThresholdFactReconciler` | `ChatFactReconciler` |
+| `IMemoryConsolidator` | a session's memories → the facts worth keeping | `PassThroughConsolidator` | `ChatMemoryConsolidator` |
 | `IVectorStore` | semantic half of the hybrid store | `InMemoryVectorStore` | `SqliteHybridStore`, `GitHybridStore`, `FirestoreHybridStore` |
 | `IGraphStore` | relationship half of the hybrid store | `InMemoryGraphStore` | `SqliteHybridStore`, `GitHybridStore`, `FirestoreHybridStore` |
 | `IBlobStore` | content-addressed encrypted payloads | `InMemoryBlobStore` | `SqliteBlobStore`, `GitBlobStore`, `FirestoreBlobStore` |
@@ -73,6 +75,7 @@ Composition happens in the hosts (`OllMem.Api/Program.cs`,
 // Order matters: overrides first, core last.
 builder.Services.AddOllMemGitStorage(...);      // or AddOllMemSqliteStorage(...) / AddOllMemFirestoreStorage(...)
 builder.Services.AddOllMemOnnxEmbeddings(...);  // in-process embeddings, when a model folder is set
+builder.Services.AddOllMemLlamaCppChat(...);     // in-process chat model, when a model is set
 builder.Services.AddOllMemOllamaModels(...);    // model backend
 builder.Services.AddOllMemMemory(o => { ... }); // fills every remaining slot with defaults
 ```
@@ -275,8 +278,8 @@ builder.Services.AddOllMemMemory(o =>
 | REQ-1.1 Hierarchical scope (User/Agent/Session) | `Domain/MemoryScope.cs`, `Domain/Namespace.cs` |
 | REQ-1.2 SDK/MCP integration | `OllMem.Mcp` + `OllMem.Api` |
 | REQ-1.3 Ed25519 request signing | `Security/Ed25519SignatureScheme.cs`, `Api/SignatureAuthMiddleware.cs` |
-| REQ-2.1 Automatic fact extraction | `Extraction/RuleBasedFactExtractor.cs`, `OllMem.Models.Ollama/OllamaFactExtractor.cs` |
-| REQ-2.2 Conflict resolution | `Engine/OllMemMemoryEngine.StoreFactAsync`, `Reconciliation/ThresholdFactReconciler.cs`, `OllMem.Models.Ollama/OllamaFactReconciler.cs` |
+| REQ-2.1 Automatic fact extraction | `Extraction/RuleBasedFactExtractor.cs`, `Extraction/ChatFactExtractor.cs` |
+| REQ-2.2 Conflict resolution | `Engine/OllMemMemoryEngine.StoreFactAsync`, `Reconciliation/ThresholdFactReconciler.cs`, `Reconciliation/ChatFactReconciler.cs` |
 | REQ-2.3 Edge encryption | `Security/AesGcmPayloadCipher.cs` |
 | REQ-3.1 Hybrid datastore (graph + vector) | `Storage/InMemoryVectorStore.cs`, `Storage/InMemoryGraphStore.cs` |
 | REQ-3.2 Persistent blob storage | `Storage/InMemoryBlobStore.cs`, `OllMem.Storage.Sqlite/SqliteBlobStore.cs`, `OllMem.Storage.Firestore/FirestoreBlobStore.cs` |
@@ -299,6 +302,9 @@ builder.Services.AddOllMemMemory(o =>
   in-process embeddings (`OllMem.Models.Onnx`)
   - [nomic-embed-text-v1.5](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5)
     (Apache-2.0) — the ONNX export `ollmem-mcp models pull` downloads
+- [LLamaSharp](https://github.com/SciSharp/LLamaSharp) (MIT) over
+  [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) — the in-process
+  chat model (`OllMem.Models.LlamaCpp`)
 - [BouncyCastle.Cryptography](https://www.bouncycastle.org/) (MIT) — Ed25519
 - [ModelContextProtocol](https://github.com/modelcontextprotocol/csharp-sdk)
   (MIT) — MCP server SDK
