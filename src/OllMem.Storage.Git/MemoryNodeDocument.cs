@@ -40,7 +40,10 @@ internal sealed record MemoryNodeDocument(
     DateTimeOffset? UpdatedAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ExperienceOutcome Outcome = ExperienceOutcome.None,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Effort = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Lesson = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Lesson = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ConflictRecord? Conflict = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? TrueFrom = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? TrueUntil = null)
 {
     public static MemoryNodeDocument From(MemoryNode node) => new(
         node.Id,
@@ -68,7 +71,10 @@ internal sealed record MemoryNodeDocument(
         node.UpdatedAt,
         node.Outcome,
         node.Effort,
-        node.Lesson);
+        node.Lesson,
+        node.Conflict,
+        node.TrueFrom,
+        node.TrueUntil);
 
     public MemoryNode ToNode()
     {
@@ -100,6 +106,9 @@ internal sealed record MemoryNodeDocument(
             Outcome = Outcome,
             Effort = Effort,
             Lesson = Lesson,
+            Conflict = Conflict,
+            TrueFrom = TrueFrom,
+            TrueUntil = TrueUntil,
         };
     }
 
@@ -111,9 +120,12 @@ internal sealed record MemoryNodeDocument(
     /// on another machine can never bring erased text back.</item>
     /// <item>A retirement (superseded, consolidated) on either side wins over
     /// the reversible states, so facts don't resurrect.</item>
+    /// <item>Except that a side which undid that very supersession in a
+    /// conflict review after it happened wins over it, so an un-supersede
+    /// isn't re-retired by the next sync.</item>
     /// <item>Otherwise the metadata (lifecycle state, project, tags, trust,
-    /// hints, reason, and an experience's outcome, effort and lesson) comes
-    /// from the side edited last.</item>
+    /// hints, reason, an experience's outcome, effort and lesson, and a
+    /// recorded conflict) comes from the side edited last.</item>
     /// <item>Usage stats take the maximum and the earliest creation time is kept.</item>
     /// </list>
     /// </summary>
@@ -126,6 +138,9 @@ internal sealed record MemoryNodeDocument(
         var baseline = theirs.LastAccessedAt > ours.LastAccessedAt ? theirs : ours;
         var edited = PickLaterEdit(ours, theirs);
         var retired = PickRetirement(ours, theirs);
+        var reversal = retired is null ? null : PickReversal(ours, theirs, retired);
+        if (reversal is not null)
+            retired = null;
 
         return baseline with
         {
@@ -137,18 +152,46 @@ internal sealed record MemoryNodeDocument(
             Tags = edited.Tags,
             Trust = edited.Trust,
             ReinstateHints = edited.ReinstateHints,
-            StatusReason = edited.StatusReason,
             UpdatedAt = edited.UpdatedAt,
             Outcome = edited.Outcome,
             Effort = edited.Effort,
             Lesson = edited.Lesson,
 
             // The three retirement fields describe one event, so they are taken
-            // from one side together rather than picked independently.
-            Status = retired?.Status ?? edited.Status,
-            SupersededBy = retired?.SupersededBy ?? edited.SupersededBy,
-            RetiredAt = retired?.RetiredAt ?? edited.RetiredAt,
+            // from one side together rather than picked independently; so is
+            // the conflict record, which says how that event stands in review.
+            Status = (reversal ?? retired ?? edited).Status,
+            SupersededBy = (reversal ?? retired ?? edited).SupersededBy,
+            RetiredAt = (reversal ?? retired ?? edited).RetiredAt,
+            StatusReason = (reversal ?? edited).StatusReason,
+            Conflict = (reversal ?? retired)?.Conflict ?? edited.Conflict,
+
+            // When it became true is set once, at creation. When it stopped is
+            // set by ending it, which retires it, so it travels with a retirement.
+            TrueFrom = ours.TrueFrom ?? theirs.TrueFrom,
+            TrueUntil = (reversal ?? retired)?.TrueUntil ?? edited.TrueUntil,
         };
+    }
+
+    /// <summary>
+    /// The side that undid <paramref name="retired"/>'s supersession in a
+    /// conflict review, if one did so after the supersession: its conflict
+    /// record names the same newer memory, in a state that keeps the older one,
+    /// and it was edited after the retirement. Null otherwise.
+    /// </summary>
+    private static MemoryNodeDocument? PickReversal(
+        MemoryNodeDocument ours, MemoryNodeDocument theirs, MemoryNodeDocument retired)
+    {
+        var other = ReferenceEquals(retired, ours) ? theirs : ours;
+        if (other.Status.IsRetired() || retired.Status != MemoryStatus.Superseded)
+            return null;
+
+        return other.Conflict is { KeepsOlder: true } conflict &&
+               conflict.With == retired.SupersededBy &&
+               other.UpdatedAt is { } edited &&
+               (retired.RetiredAt is null || edited > retired.RetiredAt)
+            ? other
+            : null;
     }
 
     private static MemoryNodeDocument? PickForgotten(MemoryNodeDocument ours, MemoryNodeDocument theirs)
@@ -178,7 +221,9 @@ internal sealed record MemoryNodeDocument(
     private static string EditKey(MemoryNodeDocument d) => string.Join('|',
         (int)d.Status, (int)d.Trust, d.Project ?? "", string.Join(',', d.Tags ?? []),
         string.Join(',', d.ReinstateHints ?? []), d.StatusReason ?? "",
-        (int)d.Outcome, d.Effort?.ToString() ?? "", d.Lesson ?? "");
+        (int)d.Outcome, d.Effort?.ToString() ?? "", d.Lesson ?? "",
+        d.Conflict is { } c ? $"{c.With}:{(int)c.State}" : "",
+        d.TrueUntil?.ToString("O") ?? "");
 
     // Null (never recorded) counts as earliest.
     private static bool Earlier(DateTimeOffset? a, DateTimeOffset? b) =>

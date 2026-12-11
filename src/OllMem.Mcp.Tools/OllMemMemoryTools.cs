@@ -40,9 +40,14 @@ public static partial class OllMemMemoryTools
         [Description("Optional project the fact belongs to, e.g. the repository name. Recall can filter on it.")]
         string? project = null,
         [Description("Optional tags (at most 20), e.g. ['docker', 'ci'].")] string[]? tags = null,
+        [Description("Optional: when the fact became true, e.g. '2024-03', 'March 2024', 'last year'.")]
+        string? trueFrom = null,
+        [Description("Optional: when it stopped (or will stop) being true. A date in the past stores it as " +
+                     "history, which never replaces the current answer.")] string? trueUntil = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
+        var truth = TruthWindow.Of(ParseDate(trueFrom, nameof(trueFrom)), ParseDate(trueUntil, nameof(trueUntil)));
 
         GraphEdge? edge = null;
         if (!string.IsNullOrWhiteSpace(subject) &&
@@ -52,12 +57,14 @@ public static partial class OllMemMemoryTools
             edge = GraphEdge.Create(subject!, predicate!, @object!);
         }
 
-        var result = await Run(() => engine.RememberAsync(ns, statement, edge, Labels(project, tags), ct));
+        var result = await Run(() => engine.RememberAsync(ns, statement, edge, Labels(project, tags), truth, ct));
         return Serialize(new
         {
             stored = ToMemory(result.Node),
             supersededId = result.SupersededId,
+            contestedId = result.ContestedId,
             outcome = result.Outcome.ToString(),
+            hint = ContestedHint(result),
         });
     }
 
@@ -81,7 +88,12 @@ public static partial class OllMemMemoryTools
         return Serialize(new
         {
             count = results.Count,
-            stored = results.Select(r => new { memory = ToMemory(r.Node), supersededId = r.SupersededId }),
+            stored = results.Select(r => new
+            {
+                memory = ToMemory(r.Node),
+                supersededId = r.SupersededId,
+                contestedId = r.ContestedId,
+            }),
         });
     }
 
@@ -94,7 +106,8 @@ public static partial class OllMemMemoryTools
                  "Returns ranked memories with scores; weakMatch marks results that are probably filler rather than " +
                  "answers, and lexicalMatch marks results containing every distinctive query word (an error code, a " +
                  "library, a version), which are real matches even at low similarity. Pass asOf to answer as the " +
-                 "memory stood at a past instant instead of now, and compact=true for a token-cheap list of ids " +
+                 "memory stood at a past instant instead of now, trueAt to ask what was true in the world then " +
+                 "(superseded facts included), and compact=true for a token-cheap list of ids " +
                  "and snippets (fetch the full memory with ollmem_get). Dead ends the query names come first, " +
                  "flagged deadEndWarning: that approach was tried and abandoned, so don't repeat it.")]
     public static async Task<string> RecallAsync(
@@ -117,12 +130,15 @@ public static partial class OllMemMemoryTools
         [Description("Optional work-type domain, e.g. 'docker': memories of every project declaring it " +
                      "(ollmem_set_project) or tagged with it, plus memories with no project unless strictProject.")]
         string? domain = null,
+        [Description("Optional date, e.g. '2023-06', 'March 2022' or '2 years ago': only facts true in the world " +
+                     "then, including ones replaced since. Can't be combined with asOf.")] string? trueAt = null,
         CancellationToken ct = default)
     {
         var ns = ResolveNamespace(owner, scope, scopeId);
-        var filter = project is null && tags is null && domain is null && !strictProject
+        var at = ParseDate(trueAt, nameof(trueAt));
+        var filter = project is null && tags is null && domain is null && !strictProject && at is null
             ? null
-            : new RecallFilter(project, tags, strictProject, domain);
+            : new RecallFilter(project, tags, strictProject, domain, at);
         var results = await Run(() => engine.RecallAsync(
             ns, query, Math.Clamp(topK, 1, 100), ParseAsOf(asOf), minSimilarity, filter, ct));
 
@@ -476,6 +492,18 @@ public static partial class OllMemMemoryTools
     private static WriteLabels? Labels(string? project, string[]? tags) =>
         project is null && tags is null ? null : new WriteLabels(project, tags);
 
+    private static DateTimeOffset? ParseDate(string? value, string name)
+    {
+        try
+        {
+            return Truth.ParseOptionalDate(value, DateTimeOffset.UtcNow, name);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new McpException(ex.Message, ex);
+        }
+    }
+
     private static Guid ParseId(string id) =>
         Guid.TryParse(id, out var parsed) ? parsed : throw new McpException("id must be a GUID.");
 
@@ -508,7 +536,25 @@ public static partial class OllMemMemoryTools
         outcome = n.Outcome == ExperienceOutcome.None ? null : n.Outcome.ToString(),
         effort = n.Effort,
         lesson = n.Lesson,
+        conflict = n.Conflict is { } c ? ToConflictRecord(c) : null,
+        trueFrom = n.TrueFrom,
+        trueUntil = n.TrueUntil,
     };
+
+    private static object ToConflictRecord(ConflictRecord c) => new
+    {
+        with = c.With,
+        confidence = Math.Round(c.Confidence, 3),
+        state = Conflicts.ToWireName(c.State),
+        reason = c.Reason,
+        detectedAt = c.DetectedAt,
+    };
+
+    private static string? ContestedHint(RememberResult result) =>
+        result.Outcome == RememberOutcome.Contested
+            ? $"This seems to contradict memory {result.ContestedId}, but not surely enough to retire it, so both " +
+              "stay current. If you know which is right, resolve it with ollmem_resolve; ollmem_conflicts lists open ones."
+            : null;
 
     private static string Serialize(object value) => JsonSerializer.Serialize(value, Json);
 }

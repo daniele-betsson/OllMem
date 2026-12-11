@@ -23,6 +23,9 @@ public sealed record BriefingOptions
     /// <summary>How many compilable skills to suggest; 0 leaves the section out.</summary>
     public int SkillSuggestionLimit { get; init; } = 5;
 
+    /// <summary>How many pending conflicts to list; 0 leaves the section out.</summary>
+    public int ConflictLimit { get; init; } = 3;
+
     public static readonly BriefingOptions Default = new();
 }
 
@@ -44,6 +47,7 @@ public sealed record BriefingChange(MemoryNode Previous, MemoryNode? Current, Da
 /// and dead ends would compile into a skill. Suggested, never loaded: a person
 /// writes a skill with <c>ollmem-mcp skills compile</c>.
 /// </param>
+/// <param name="OpenConflicts">The newest pairs held for review; <paramref name="ConflictCount"/> counts them all.</param>
 public sealed record Briefing(
     string Owner,
     string? Project,
@@ -58,20 +62,24 @@ public sealed record Briefing(
     int CandidateCount,
     IReadOnlyList<TopicSuppression> Suppressions,
     BriefingOptions Options,
-    IReadOnlyList<Skills.SkillSuggestion>? SkillSuggestions = null)
+    IReadOnlyList<Skills.SkillSuggestion>? SkillSuggestions = null,
+    IReadOnlyList<MemoryConflict>? OpenConflicts = null,
+    int ConflictCount = 0)
 {
     public IReadOnlyList<Skills.SkillSuggestion> SkillSuggestions { get; init; } = SkillSuggestions ?? [];
+    public IReadOnlyList<MemoryConflict> OpenConflicts { get; init; } = OpenConflicts ?? [];
 
     public bool IsEmpty =>
         DeadEnds.Count == 0 && Preferences.Count == 0 && ProjectFacts.Count == 0 && RecentChanges.Count == 0 &&
-        StaleCount == 0 && CandidateCount == 0 && Suppressions.Count == 0 && this.SkillSuggestions.Count == 0;
+        StaleCount == 0 && CandidateCount == 0 && Suppressions.Count == 0 && this.SkillSuggestions.Count == 0 &&
+        ConflictCount == 0;
 
     private const int SnippetLength = 160;
 
     /// <summary>
     /// The briefing as one compact block of text, the form a session-start hook
-    /// injects. Empty sections are left out; only stale memories carry ids,
-    /// because archiving them is the one action the briefing invites.
+    /// injects. Empty sections are left out; only stale memories and open
+    /// conflicts carry ids, because those are the actions the briefing invites.
     /// </summary>
     public string ToText()
     {
@@ -100,6 +108,16 @@ public sealed record Briefing(
             Section(sb,
                 $"Stale - unused for {Options.StaleAfterDays}+ days ({StaleCount} in all); archive with ollmem_archive if out of date",
                 Stale, n => $"{Snippet(n.Statement)} [{n.Id}]");
+        }
+
+        if (ConflictCount > 0)
+        {
+            Section(sb,
+                $"Conflicts awaiting review ({ConflictCount} in all; both sides stay current until resolved). " +
+                "Resolve with ollmem_resolve once you or the user know which is right",
+                this.OpenConflicts, c =>
+                    $"{Snippet(c.Newer.Statement)} vs older: {Snippet(c.Older.Statement)} " +
+                    $"(confidence {c.Record.Confidence:0.##}) [{c.Older.Id} / {c.Newer.Id}]");
         }
 
         if (CandidateCount > 0)

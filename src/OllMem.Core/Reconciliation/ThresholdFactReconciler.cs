@@ -24,6 +24,15 @@ public sealed class ReconciliationOptions
 
     /// <summary>How many nearest memories to consider when reconciling.</summary>
     public int MaxCandidates { get; init; } = 5;
+
+    /// <summary>
+    /// The confidence at or above which a semantic supersession is applied
+    /// straight away. Below it the older memory stays current and the pair
+    /// waits in the conflict queue (<c>ollmem_conflicts</c>) for review.
+    /// 0 applies every one, as before the queue existed; 1 holds all but
+    /// certain ones. Supersession by exact relation is always applied.
+    /// </summary>
+    public double AutoSupersedeConfidence { get; init; } = 0.8;
 }
 
 /// <summary>
@@ -51,6 +60,8 @@ public sealed class ThresholdFactReconciler : IFactReconciler
         if (_options.CandidateSimilarity > _options.DuplicateSimilarity)
             throw new ArgumentOutOfRangeException(
                 nameof(options), "CandidateSimilarity must not exceed DuplicateSimilarity.");
+        if (_options.AutoSupersedeConfidence is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(nameof(options), "AutoSupersedeConfidence must be within [0, 1].");
         if (_options.MaxCandidates <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxCandidates must be positive.");
     }

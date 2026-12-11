@@ -31,6 +31,12 @@ public sealed record RememberRequest : ScopedRequest
 
     /// <summary>Optional tags (at most 20).</summary>
     public IReadOnlyList<string>? Tags { get; init; }
+
+    /// <summary>Optional: when the fact became true, ISO-8601 or e.g. "March 2024", "last year".</summary>
+    public string? TrueFrom { get; init; }
+
+    /// <summary>Optional: when it stopped (or will stop) being true. A past date stores it as history.</summary>
+    public string? TrueUntil { get; init; }
 }
 
 public sealed record ExtractRequest : ScopedRequest
@@ -66,6 +72,9 @@ public sealed record RecallRequest : ScopedRequest
 
     /// <summary>With Project: leave out memories that have no project.</summary>
     public bool StrictProject { get; init; }
+
+    /// <summary>Optional date: only facts true in the world then, superseded ones included. Not with asOf.</summary>
+    public string? TrueAt { get; init; }
 
     /// <summary>Only memories carrying at least one of these tags.</summary>
     public IReadOnlyList<string>? Tags { get; init; }
@@ -114,6 +123,9 @@ public sealed record SkillDraftDto(
 public sealed record MemoryActionRequest
 {
     public string Owner { get; init; } = "";
+
+    /// <summary>For end: when the fact stopped being true (ISO-8601 or e.g. "last month"); default now.</summary>
+    public string? At { get; init; }
     public string? Reason { get; init; }
     public IReadOnlyList<string>? ReinstateHints { get; init; }
 
@@ -201,7 +213,9 @@ public sealed record BriefingDto(
     int CandidateCount,
     IReadOnlyList<string> Suppressions,
     IReadOnlyList<OllMem.Core.Skills.SkillSuggestion> SkillSuggestions,
-    string Text)
+    string Text,
+    int ConflictCount = 0,
+    IReadOnlyList<ConflictDto>? Conflicts = null)
 {
     public static BriefingDto From(Briefing b) => new(
         b.Owner, b.Project, b.GeneratedAt,
@@ -216,7 +230,9 @@ public sealed record BriefingDto(
         b.CandidateCount,
         b.Suppressions.Select(s => s.Topic).ToList(),
         b.SkillSuggestions,
-        b.ToText());
+        b.ToText(),
+        b.ConflictCount,
+        b.OpenConflicts.Select(ConflictDto.From).ToList());
 }
 
 public sealed record SuppressRequest
@@ -328,19 +344,80 @@ public sealed record MemoryDto(
     DateTimeOffset? UpdatedAt,
     string Outcome,
     int? Effort,
-    string? Lesson)
+    string? Lesson,
+    ConflictRecordDto? Conflict = null,
+    DateTimeOffset? TrueFrom = null,
+    DateTimeOffset? TrueUntil = null)
 {
     public static MemoryDto From(MemoryNode n) => new(
         n.Id, n.Statement, EdgeDto.From(n.Edge), n.Status.ToString(),
         n.BlobRef, n.AccessCount, n.CreatedAt, n.LastAccessedAt, n.RetiredAt, n.SupersededBy,
         n.Project, n.Tags, n.Provenance.ToString(), n.Trust.ToString(), n.StatusReason, n.ReinstateHints, n.UpdatedAt,
-        n.Outcome.ToString(), n.Effort, n.Lesson);
+        n.Outcome.ToString(), n.Effort, n.Lesson, n.Conflict is { } c ? ConflictRecordDto.From(c) : null,
+        n.TrueFrom, n.TrueUntil);
 }
 
-public sealed record RememberResponse(MemoryDto Memory, Guid? SupersededId, string Outcome)
+/// <summary>A contradiction recorded on the older of two memories.</summary>
+public sealed record ConflictRecordDto(Guid With, double Confidence, string State, string? Reason, DateTimeOffset DetectedAt)
+{
+    public static ConflictRecordDto From(ConflictRecord c) =>
+        new(c.With, Math.Round(c.Confidence, 3), Conflicts.ToWireName(c.State), c.Reason, c.DetectedAt);
+}
+
+/// <summary>A recorded conflict with both memories.</summary>
+public sealed record ConflictDto(MemoryDto Older, MemoryDto Newer, double Confidence, string State, string? Reason, DateTimeOffset DetectedAt)
+{
+    public static ConflictDto From(MemoryConflict c) => new(
+        MemoryDto.From(c.Older), MemoryDto.From(c.Newer),
+        Math.Round(c.Record.Confidence, 3), Conflicts.ToWireName(c.Record.State), c.Record.Reason, c.Record.DetectedAt);
+}
+
+public sealed record DuplicateDto(MemoryDto Memory, double Similarity);
+
+public sealed record DuplicateClusterDto(MemoryDto Keeper, IReadOnlyList<DuplicateDto> Duplicates)
+{
+    public static DuplicateClusterDto From(DuplicateCluster c) => new(
+        MemoryDto.From(c.Keeper), c.Duplicates.Select(d => new DuplicateDto(MemoryDto.From(d.Node), d.Similarity)).ToList());
+}
+
+public sealed record MaintenanceResponse(
+    DateTimeOffset RanAt,
+    bool DryRun,
+    int Namespaces,
+    int Archived,
+    IReadOnlyList<DuplicateClusterDto> Duplicates,
+    IReadOnlyList<MemoryDto> Expired,
+    IReadOnlyList<ConflictDto> Conflicts,
+    int ReconcilerCalls,
+    bool ReconcileComplete,
+    int StaleCount)
+{
+    public static MaintenanceResponse From(MaintenanceReport r) => new(
+        r.RanAt, r.DryRun, r.Namespaces, r.Archived,
+        r.Duplicates.Select(DuplicateClusterDto.From).ToList(),
+        r.Expired.Select(MemoryDto.From).ToList(),
+        r.Conflicts.Select(ConflictDto.From).ToList(),
+        r.ReconcilerCalls, r.ReconcileComplete, r.StaleCount);
+}
+
+/// <summary>Run a maintenance pass for an owner.</summary>
+public sealed record MaintenanceRequest(
+    string? Owner, bool DryRun = true, bool Dedupe = true, bool Reconcile = true, double DuplicateSimilarity = 0.92);
+
+/// <summary>Resolve the recorded conflict between two memories, given in either order.</summary>
+/// <param name="Outcome">supersedes, both_valid, both_wrong, false_positive or reopened.</param>
+public sealed record ResolveConflictRequest(string? Owner, Guid IdA, Guid IdB, string? Outcome, string? Reason = null);
+
+public sealed record ResolveConflictResponse(ConflictDto Conflict, string PreviousState, bool Changed)
+{
+    public static ResolveConflictResponse From(ConflictResolutionResult r) =>
+        new(ConflictDto.From(r.Conflict), Conflicts.ToWireName(r.PreviousState), r.Changed);
+}
+
+public sealed record RememberResponse(MemoryDto Memory, Guid? SupersededId, string Outcome, Guid? ContestedId = null)
 {
     public static RememberResponse From(RememberResult r) =>
-        new(MemoryDto.From(r.Node), r.SupersededId, r.Outcome.ToString());
+        new(MemoryDto.From(r.Node), r.SupersededId, r.Outcome.ToString(), r.ContestedId);
 }
 
 /// <summary>One version of a relation, with the window it was current for.</summary>

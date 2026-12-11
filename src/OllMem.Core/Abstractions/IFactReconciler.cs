@@ -25,7 +25,19 @@ public enum ReconcileKind
 /// null for <see cref="ReconcileKind.Unrelated"/>.
 /// </param>
 /// <param name="Reason">Short human-readable justification, recorded in the audit log.</param>
-public readonly record struct ReconcileVerdict(ReconcileKind Kind, Guid? TargetId, string Reason)
+/// <param name="Confidence">
+/// How sure the reconciler is, 0 to 1. For <see cref="ReconcileKind.Supersedes"/>
+/// the engine retires the older memory only at or above
+/// <c>ReconciliationOptions.AutoSupersedeConfidence</c>, and otherwise holds the
+/// pair as a pending conflict for review. A reconciler that cannot judge its
+/// own certainty should leave it at 1 for the cases it is sure of, and pass
+/// <see cref="Domain.Conflicts.UnknownConfidence"/> otherwise.
+/// </param>
+public readonly record struct ReconcileVerdict(
+    ReconcileKind Kind,
+    Guid? TargetId,
+    string Reason,
+    double Confidence = 1.0)
 {
     public static ReconcileVerdict Unrelated { get; } = new(ReconcileKind.Unrelated, null, "");
 }

@@ -72,13 +72,14 @@ curl -s -X POST $BASE/v1/extract -H 'Content-Type: application/json' -d '{
 ```
 
 The response includes `supersededId` — the ID of the old "Berlin" fact that
-just got retired — and `outcome`, which says which of three things happened:
+just got retired — and `outcome`, which says which of four things happened:
 
 | `outcome` | Meaning |
 |-----------|---------|
 | `Created` | A new memory was saved |
 | `Refreshed` | OllMem already knew this; it just marked the existing memory as still current |
 | `Superseded` | The new fact replaced an older one, which was retired |
+| `Contested` | The new fact seems to contradict an older one, but not surely enough to retire it. Both stay current, `contestedId` names the older one, and the pair waits for review (see [Conflicts](#conflicts-reviewing-what-was-replaced)) |
 
 OllMem spots a clash two ways. The obvious one is a new value for a
 `subject`/`predicate` it already has ("lives in" changing from Berlin to
@@ -86,8 +87,47 @@ Munich). The second is by **meaning**: saving the same thing in different
 words refreshes the existing memory instead of piling up near-duplicates.
 With a local Ollama model running it goes further and can retire a fact that a
 new one contradicts even when the wording and the labels are different
-("prefers bun" replacing "uses npm"). Without a model, OllMem only ever merges
+("prefers bun" replacing "uses npm"). The model also says how sure it is: below
+`Reconciliation:AutoSupersedeConfidence` (0.8) nothing is retired and the pair
+is held for review instead. Without a model, OllMem only ever merges
 restatements — it will never quietly drop a fact it isn't sure about.
+
+### Conflicts: reviewing what was replaced
+
+Every replacement is recorded on the memory it retired, with how sure OllMem
+was (1 for a new value of the same `subject`/`predicate`), so a wrong one can
+be undone. Unsure ones wait as **pending** with both memories still current:
+
+```bash
+curl -s "$BASE/v1/conflicts?owner=demo"                 # pending (the default)
+curl -s "$BASE/v1/conflicts?owner=demo&state=applied"   # replacements already made
+```
+
+Resolve a pair, ids in either order:
+
+```bash
+curl -s -X POST $BASE/v1/conflicts/resolve -H 'Content-Type: application/json' -d '{
+  "owner":"demo","idA":"<older id>","idB":"<newer id>","outcome":"both_valid","reason":"both true"
+}'
+```
+
+| `outcome` | What happens |
+|-----------|--------------|
+| `supersedes` | The newer one replaces the older, retiring it if it is still current |
+| `both_valid` | Both are true: a retired older one becomes current again |
+| `false_positive` | They aren't about the same thing: the same as `both_valid`, recorded differently |
+| `both_wrong` | Neither is true: both are archived (reversible with `reinstate`) |
+| `reopened` | Undo any replacement and put the pair back as pending |
+
+Undoing a replacement is refused while the newer memory holds the same
+`subject`/`predicate` as the older one, since that would leave two current
+answers to one question; resolve that pair as `both_wrong`, or archive the
+newer one first. Each memory holds one record, so if a third fact contradicts
+a memory that is already pending, it takes the older pair's place in the queue.
+The audit log keeps every one. Every resolution is in the audit log too, and a
+sync between machines keeps a later reversal rather than retiring the memory
+again. The briefing lists pending pairs, agents use `ollmem_conflicts` and
+`ollmem_resolve`, and the admin panel has a Conflicts tab.
 
 ## Ask questions (`/v1/recall`)
 
@@ -168,6 +208,53 @@ curl -s -X POST $BASE/v1/recall -H 'Content-Type: application/json' -d '{
 
 A look into the past doesn't count as using a memory, so it can't make a
 retired fact look freshly relevant. `/v1/neighbors` takes the same `asOf`.
+
+### When was it true? (`trueFrom`, `trueUntil`, `trueAt`)
+
+`asOf` asks what OllMem *believed* on a date. A different question is what was
+*true in the world* on a date, which OllMem may only have learned later. Tell
+it when a fact became true, and if it has, when it stopped. Dates can be
+ISO-8601 or how people write them: `2024`, `2024-03`, `March 2024`,
+`15 March 2024`, `yesterday`, `3 weeks ago`, `last month`, `next year`.
+
+```bash
+curl -s -X POST $BASE/v1/remember -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"user","scopeId":"u1","statement":"User lives in Porto",
+  "subject":"user","predicate":"lives in","object":"Porto","trueFrom":"March 2024"
+}'
+```
+
+Then `trueAt` on a recall returns only facts true at that moment, **including
+ones replaced since**: a fact was still true before something replaced it.
+
+```bash
+curl -s -X POST $BASE/v1/recall -H 'Content-Type: application/json' -d '{
+  "owner":"demo","scope":"user","scopeId":"u1","query":"where does the user live","trueAt":"2022"
+}'
+```
+
+- A replaced fact is true until its replacement's `trueFrom`, or, when that
+  isn't known, until OllMem learned of the change.
+- A fact with no `trueFrom` counts as true for as long as anyone knows.
+- A `trueUntil` already in the past stores a **historical fact** ("lived in
+  Lisbon until 2021"). It is stored retired, so it never replaces the current
+  answer, and only a `trueAt` recall finds it.
+- `trueAt` and `asOf` are separate questions and can't be combined in one call.
+
+When something simply stops being true with nothing replacing it ("we stopped
+using Traefik"), end it:
+
+```bash
+curl -s -X POST $BASE/v1/memories/<id>/end -H 'Content-Type: application/json' -d '{
+  "owner":"demo","at":"last month","reason":"moved to a cloud load balancer"
+}'
+```
+
+It leaves recall and the graph but stays in history, and a `trueAt` before the
+end still finds it. An end in the future is kept, and maintenance retires the
+fact once that date passes. To give a fact a new value, remember the new value
+instead. An ended fact can't be reinstated, so if it turns out to be true after
+all, remember it again.
 
 ### When did this change? (`/v1/history`)
 
@@ -726,6 +813,43 @@ git target is written as a local clone; push it yourself once it looks right.
 The same operations are on the API (`GET /v1/export`, `POST /v1/import`) and in
 the [admin panel](#the-admin-panel-admin).
 
+## Maintenance: duplicates, ended facts, older pairs
+
+Over time a store picks up near-duplicates (often written before OllMem
+reconciled by meaning) and pairs nobody ever checked against each other. A
+maintenance pass tidies that up, and every change it makes is reversible:
+
+1. **Ended facts**: a fact whose `trueUntil` has passed is retired.
+2. **Duplicates**: memories about the same subject whose stored vectors are at
+   least `0.92` alike are merged. The one kept is the accepted one, then the
+   active one, then the most used, then the oldest. It takes over the others'
+   use counts and labels, and they are **archived** with the reason
+   "duplicate of …", so `reinstate` brings any of them back. Dead ends and
+   outcomes, document chunks, project profiles and two different explicit
+   relations are never merged.
+3. **Older pairs**: the reconciler rechecks pairs written before it, or synced
+   in from another machine. A contradiction it finds is held as a **pending
+   conflict** (see [Conflicts](#conflicts-reviewing-what-was-replaced)), however
+   confident: nothing is retired because a pass said so. The pass records in
+   the audit log how far it got, so the next one only looks at newer memories.
+   Each pass makes at most 200 reconciler calls.
+4. **Stale facts**: current memories unused for 90 days are counted, never
+   changed. The briefing lists them.
+
+The API runs a pass over the whole store a day (see
+[configuration](configuration.md#background-maintenance)). To run one yourself,
+or to preview it:
+
+```bash
+curl -s -X POST $BASE/v1/maintenance -H 'Content-Type: application/json' -d '{"owner":"demo","dryRun":true}'
+curl -s "$BASE/v1/duplicates?owner=demo&scope=user&scopeId=u1&threshold=0.92"   # one namespace, read-only
+```
+
+Duplicates are found from the stored vectors, so nothing is re-embedded. On a
+real store embedded with nomic-embed-text, the closest pairs below 0.92 (around
+0.83 to 0.86) were different facts on the same topic, so lowering the threshold
+is riskier than it looks.
+
 ## The admin panel (`/admin`)
 
 Open <http://localhost:5021/admin> to browse and search every owner's
@@ -733,7 +857,7 @@ memories without counting as recall, open one to see its history, why it was
 recalled and its audit trail, and act on it: deprioritise, archive, reinstate,
 forget (with a preview of what goes), and the decisions only a person may make,
 confirming or rejecting a candidate. Other tabs list candidates awaiting
-confirmation, owners and their links, topic suppressions, the audit log with a
+confirmation, conflicts to review (with a button per resolution), owners and their links, topic suppressions, the audit log with a
 check of its hash chain, and export and import.
 
 With no admin key configured the panel answers only requests from the same
@@ -769,6 +893,11 @@ chain visibly.
 | `POST /v1/memories/{id}/forget` | Erase a memory (preview unless `confirm`; `includeHistory` erases earlier versions too) |
 | `POST /v1/memories/{id}/labels` | Change tags (`tags`, or `add`/`remove`) and `project` |
 | `GET/POST/DELETE /v1/suppressions` | List, add or lift topic suppressions |
+| `POST /v1/memories/{id}/end` | A fact stopped being true (`at`, default now; `reason`) |
+| `GET  /v1/duplicates` | Near-duplicates in one namespace, from stored vectors (`threshold`, default 0.92) |
+| `POST /v1/maintenance` | Run (or with `dryRun`, preview) a maintenance pass for an owner |
+| `GET  /v1/conflicts` | Recorded conflicts of an owner (`state`: pending by default, or applied, confirmed, both_valid, both_wrong, false_positive, all) |
+| `POST /v1/conflicts/resolve` | Resolve one: `idA`, `idB`, `outcome`, optional `reason` |
 | `GET  /v1/stats` | Memory counts by status for every namespace of an owner |
 | `GET  /v1/neighbors` | List an entity's relationships (add `asOf` for the past) |
 | `GET  /v1/history` | The full timeline of one relationship |
@@ -803,7 +932,7 @@ Gemini CLI and Codex; the same tools are also served over HTTP at `/mcp` (see
 |------|-----------------------------------|
 | `ollmem_remember` | Save one fact (optionally with `project` and `tags`) |
 | `ollmem_extract` | Save all facts from a conversation (they start as unconfirmed candidates) |
-| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `minSimilarity` sets a floor, `project`/`tags`/`domain` filter, `compact` returns ids and snippets only); matching dead ends come first |
+| `ollmem_recall` | Look up relevant memories (`asOf` looks into the past, `trueAt` asks what was true then, `minSimilarity` sets a floor, `project`/`tags`/`domain` filter, `compact` returns ids and snippets only); matching dead ends come first |
 | `ollmem_briefing` | Everything worth knowing at the start of a session, in one compact block |
 | `ollmem_log_abandoned` | Record an approach that failed, why, and what worked instead |
 | `ollmem_record_outcome` | Record how a piece of work ended, with an effort score |
@@ -817,6 +946,11 @@ Gemini CLI and Codex; the same tools are also served over HTTP at `/mcp` (see
 | `ollmem_forget` | Erase a memory (previews unless `confirm=true`) |
 | `ollmem_retag` | Change a memory's tags or project |
 | `ollmem_suppress` / `ollmem_unsuppress` / `ollmem_suppressions` | Hide a whole topic, lift it, list what's hidden |
+| `ollmem_end_validity` | Record that a fact stopped being true, with nothing replacing it |
+| `ollmem_find_duplicates` | List near-duplicates in one namespace (read-only) |
+| `ollmem_maintain` | Run or preview a maintenance pass: ended facts, duplicates, older pairs, stale count |
+| `ollmem_conflicts` | List contradictions held for review (or replacements already made) |
+| `ollmem_resolve` | Resolve one: supersedes, both_valid, false_positive, both_wrong or reopened |
 | `ollmem_health` | Which storage and models are actually in use, and the recall thresholds |
 | `ollmem_neighbors` | Browse what it knows about something |
 | `ollmem_history` | See how something changed, and when |

@@ -12,17 +12,26 @@ public enum RememberOutcome
     Refreshed,
 
     /// <summary>A new memory was written and an existing one it contradicted was retired.</summary>
-    Superseded
+    Superseded,
+
+    /// <summary>
+    /// A new memory was written. It seems to contradict an existing one, but
+    /// not surely enough to retire it, so both stay current and the pair waits
+    /// in the conflict queue for review.
+    /// </summary>
+    Contested
 }
 
 /// <summary>Outcome of storing one fact, including whether it replaced another.</summary>
 /// <param name="Node">The stored memory node — the existing one when refreshed.</param>
 /// <param name="SupersededId">The prior memory it replaced, if a conflict was resolved.</param>
-/// <param name="Outcome">Which of the three write paths was taken.</param>
+/// <param name="Outcome">Which of the write paths was taken.</param>
+/// <param name="ContestedId">For <see cref="RememberOutcome.Contested"/>, the memory it conflicts with.</param>
 public readonly record struct RememberResult(
     MemoryNode Node,
     Guid? SupersededId,
-    RememberOutcome Outcome = RememberOutcome.Created);
+    RememberOutcome Outcome = RememberOutcome.Created,
+    Guid? ContestedId = null);
 
 /// <summary>Outcome of promoting a session namespace into a durable one.</summary>
 /// <param name="Facts">The durable facts the consolidator produced.</param>
@@ -68,6 +77,11 @@ public sealed record WriteLabels(string? Project = null, IReadOnlyList<string>? 
 /// </param>
 /// <param name="Tags">Only memories carrying at least one of these tags.</param>
 /// <param name="StrictProject">Exclude memories that have no project.</param>
+/// <param name="TrueAt">
+/// Valid time: only memories OllMem now believes were true in the world at
+/// this instant, superseded ones included (see <see cref="Truth.WasTrueAt"/>).
+/// Can't be combined with <c>asOf</c>.
+/// </param>
 /// <param name="Domain">
 /// A work-type domain (e.g. <c>rust</c>): memories of every project whose
 /// profile declares it (see <see cref="IMemoryEngine.SetProjectAsync"/>) and
@@ -78,7 +92,8 @@ public sealed record RecallFilter(
     string? Project = null,
     IReadOnlyList<string>? Tags = null,
     bool StrictProject = false,
-    string? Domain = null);
+    string? Domain = null,
+    DateTimeOffset? TrueAt = null);
 
 /// <summary>One memory with everything known about its place in history.</summary>
 /// <param name="Node">The memory itself.</param>
@@ -143,11 +158,18 @@ public sealed record ForgetResult(IReadOnlyList<MemoryNode> Targets, bool DryRun
 public interface IMemoryEngine
 {
     /// <summary>Store a single explicit fact, resolving conflicts (REQ-2.2).</summary>
+    /// <param name="truth">
+    /// When the fact was true in the world, if known. A window that has
+    /// already closed records a historical fact: it is stored retired, so it
+    /// never takes a relation from the current answer, and a <c>trueAt</c>
+    /// recall finds it.
+    /// </param>
     ValueTask<RememberResult> RememberAsync(
         Namespace ns,
         string statement,
         GraphEdge? edge = null,
         WriteLabels? labels = null,
+        TruthWindow? truth = null,
         CancellationToken ct = default);
 
     /// <summary>
@@ -443,6 +465,93 @@ public interface IMemoryEngine
     /// <summary>The suppressions that apply to an owner, its linked owners' included.</summary>
     ValueTask<IReadOnlyList<TopicSuppression>> ListSuppressionsAsync(
         string owner, bool includeLinkedOwners = true, CancellationToken ct = default);
+
+    /// <summary>
+    /// Record that a fact stopped being true at <paramref name="at"/> (now if
+    /// null) with nothing replacing it, e.g. "we stopped using Traefik". An
+    /// end in the past or now retires it, like a supersession with no
+    /// successor; an end in the future is kept, and maintenance retires the
+    /// fact once that time passes. A <c>trueAt</c> recall still finds it for
+    /// any instant before the end. Not reversible: remember the fact again if
+    /// it is true after all.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The memory is not current.</exception>
+    /// <exception cref="ArgumentException">The end is before the fact became true.</exception>
+    ValueTask<LifecycleResult?> EndValidityAsync(
+        string owner,
+        Guid id,
+        DateTimeOffset? at = null,
+        string? reason = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    // ---- Maintenance ----------------------------------------------------------
+
+    /// <summary>
+    /// Near-duplicate current memories in one namespace, from their stored
+    /// vectors: memories about the same subject whose vectors are at least
+    /// <paramref name="threshold"/> alike, grouped around the one a merge would
+    /// keep. Read-only.
+    /// </summary>
+    ValueTask<IReadOnlyList<DuplicateCluster>> FindDuplicatesAsync(
+        Namespace ns,
+        double threshold = 0.92,
+        int limit = 50,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// One maintenance pass over an owner's namespaces (every owner's when
+    /// <paramref name="owner"/> is null): retire facts whose declared end has
+    /// passed, archive near-duplicates into the memory they repeat, recheck
+    /// with the reconciler the pairs written before it (holding any
+    /// contradiction as a pending conflict), and count stale facts. Every
+    /// change is reversible and audited.
+    /// </summary>
+    ValueTask<MaintenanceReport> RunMaintenanceAsync(
+        string? owner = null,
+        MaintenanceOptions? options = null,
+        CancellationToken ct = default);
+
+    // ---- Conflict review ------------------------------------------------------
+
+    /// <summary>
+    /// Recorded contradictions between an owner's memories, newest first: by
+    /// default only those held for review. A supersession is recorded on the
+    /// memory it retired (or, when the reconciler was unsure, would have
+    /// retired), with its confidence. Pairs where either memory was forgotten,
+    /// rejected or is suppressed are left out.
+    /// </summary>
+    /// <param name="state">Only conflicts in this state; null for every state.</param>
+    ValueTask<IReadOnlyList<MemoryConflict>> ListConflictsAsync(
+        string owner,
+        ConflictState? state = ConflictState.Pending,
+        int limit = 50,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Resolve the recorded conflict between two memories, given in either
+    /// order. <see cref="ConflictResolution.Supersedes"/> retires the older one
+    /// if it is still current; <see cref="ConflictResolution.BothValid"/> and
+    /// <see cref="ConflictResolution.FalsePositive"/> make it current again if
+    /// it was superseded; <see cref="ConflictResolution.BothWrong"/> archives
+    /// both; <see cref="ConflictResolution.Reopened"/> undoes any supersession
+    /// and puts the pair back in the queue. Every change is audited. Returns
+    /// null if either id is unknown or not visible to the caller.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// No conflict is recorded between them, or the memories' current states
+    /// don't allow it (e.g. undoing a supersession while the newer memory holds
+    /// the older one's relation).
+    /// </exception>
+    ValueTask<ConflictResolutionResult?> ResolveConflictAsync(
+        string owner,
+        Guid idA,
+        Guid idB,
+        ConflictResolution resolution,
+        string? reason = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default);
 
     // ---- Trust: for a person, never exposed to agents -------------------------
 

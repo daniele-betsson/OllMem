@@ -135,6 +135,8 @@ public static partial class OllMemMemoryTools
                 ruleCount = s.RuleCount,
                 sourceCount = s.SourceCount,
             }),
+            conflictCount = briefing.ConflictCount,
+            conflicts = briefing.OpenConflicts.Select(ToConflict),
         });
     }
 }

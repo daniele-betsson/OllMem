@@ -135,6 +135,13 @@ public sealed class SqliteStoreContext
             ("outcome", "INTEGER"),
             ("effort", "INTEGER"),
             ("lesson", "TEXT"),
+            ("conflict_with", "TEXT"),
+            ("conflict_confidence", "REAL"),
+            ("conflict_state", "INTEGER"),
+            ("conflict_reason", "TEXT"),
+            ("conflict_detected_at", "TEXT"),
+            ("true_from", "TEXT"),
+            ("true_until", "TEXT"),
         })
         {
             if (ColumnExists(conn, "memories", column))

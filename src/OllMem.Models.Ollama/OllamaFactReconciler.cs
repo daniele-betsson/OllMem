@@ -27,7 +27,7 @@ public sealed class OllamaFactReconciler : IFactReconciler
         You decide how a NEW fact about an entity relates to FACTS already on record.
 
         Answer with JSON only, in exactly this shape:
-        {"verdict":"duplicate","candidate":1,"reason":"same fact, different wording"}
+        {"verdict":"duplicate","candidate":1,"confidence":0.9,"reason":"same fact, different wording"}
 
         Verdicts:
         - "duplicate": the new fact asserts the same thing as candidate N. Wording may differ.
@@ -41,6 +41,9 @@ public sealed class OllamaFactReconciler : IFactReconciler
         - Two facts about different attributes are "unrelated", even when both are about the
           same entity (e.g. where someone lives vs where they work).
         - A more specific restatement of the same attribute is "duplicate", not "supersedes".
+        - "confidence" is how sure you are of the verdict, from 0 to 1. A "supersedes"
+          verdict with low confidence is held for review instead of being acted on, so
+          give a high number only when the new fact clearly replaces the old one.
         - "reason" is one short phrase.
         """;
 
@@ -159,8 +162,15 @@ public sealed class OllamaFactReconciler : IFactReconciler
         if (dto.Candidate is not { } index || index < 1 || index > band.Count)
             return null;
 
-        return new ReconcileVerdict(kind.Value, band[index - 1].Node.Id, reason);
+        // Small models often leave the confidence out or put it outside the
+        // range. A missing or unusable one counts as unknown, which holds a
+        // supersession for review rather than acting on it.
+        var confidence = dto.Confidence is { } c && double.IsFinite(c) && c is >= 0 and <= 1
+            ? c
+            : Conflicts.UnknownConfidence;
+
+        return new ReconcileVerdict(kind.Value, band[index - 1].Node.Id, reason, confidence);
     }
 
-    private sealed record VerdictDto(string? Verdict, int? Candidate, string? Reason);
+    private sealed record VerdictDto(string? Verdict, int? Candidate, string? Reason, double? Confidence);
 }

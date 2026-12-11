@@ -21,6 +21,34 @@ public class AdminEndpointTests(ApiIntegrationTests.OfflineFactory factory) : IC
     }
 
     [Fact]
+    public async Task The_panel_lists_and_resolves_conflicts()
+    {
+        var owner = $"owner-{Guid.NewGuid():N}";
+        var ids = new List<Guid>();
+        foreach (var city in new[] { "Lisbon", "Porto" })
+        {
+            var res = await _client.PostAsJsonAsync("/v1/remember", new
+            {
+                owner, scope = "user", scopeId = "u1", statement = $"User lives in {city}",
+                subject = "user", predicate = "lives in", @object = city,
+            });
+            ids.Add((await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("memory").GetProperty("id").GetGuid());
+        }
+
+        var list = await (await _client.SendAsync(Admin(HttpMethod.Get, "/conflicts?state=applied"))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains(list.GetProperty("conflicts").EnumerateArray(), c => c.GetProperty("older").GetProperty("id").GetGuid() == ids[0]);
+
+        var resolve = await _client.SendAsync(Admin(HttpMethod.Post, "/conflicts/resolve",
+            new { older = ids[0], newer = ids[1], outcome = "supersedes" }));
+        resolve.EnsureSuccessStatusCode();
+        Assert.Equal("confirmed", (await resolve.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("state").GetString());
+
+        var refused = await _client.SendAsync(Admin(HttpMethod.Post, "/conflicts/resolve",
+            new { older = ids[0], newer = ids[1], outcome = "false_positive" }));
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+    }
+
+    [Fact]
     public async Task The_panel_page_is_served_and_its_api_needs_the_admin_header()
     {
         var page = await _client.GetAsync("/admin");

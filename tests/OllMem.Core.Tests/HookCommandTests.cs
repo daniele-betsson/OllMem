@@ -293,7 +293,7 @@ public sealed class HookCommandTests : IDisposable
 
         public ValueTask<IReadOnlyList<DeadEndMatch>> CheckAbandonedAsync(string owner, string text, string? project = null, int limit = 5, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<IReadOnlyList<DeadEndMatch>>>();
         public ValueTask<Briefing> BriefingAsync(string owner, string? project = null, BriefingOptions? options = null, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<Briefing>>();
-        public ValueTask<RememberResult> RememberAsync(Namespace ns, string statement, GraphEdge? edge = null, WriteLabels? labels = null, CancellationToken ct = default) => Boom<ValueTask<RememberResult>>();
+        public ValueTask<RememberResult> RememberAsync(Namespace ns, string statement, GraphEdge? edge = null, WriteLabels? labels = null, TruthWindow? truth = null, CancellationToken ct = default) => Boom<ValueTask<RememberResult>>();
         public ValueTask<ProjectProfileResult> SetProjectAsync(Namespace ns, string name, IReadOnlyList<string> domains, string? stack = null, CancellationToken ct = default) => Boom<ValueTask<ProjectProfileResult>>();
         public ValueTask<IReadOnlyList<ProjectProfile>> ListProjectsAsync(string owner, string? domain = null, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<IReadOnlyList<ProjectProfile>>>();
         public ValueTask<OllMem.Core.Skills.SkillDraft> CompileSkillAsync(string owner, string domain, OllMem.Core.Skills.SkillOptions? options = null, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<OllMem.Core.Skills.SkillDraft>>();
@@ -317,6 +317,11 @@ public sealed class HookCommandTests : IDisposable
         public ValueTask<TopicSuppression> SuppressTopicAsync(string owner, string topic, string? reason = null, CancellationToken ct = default) => Boom<ValueTask<TopicSuppression>>();
         public ValueTask<bool> UnsuppressTopicAsync(string owner, string topic, CancellationToken ct = default) => Boom<ValueTask<bool>>();
         public ValueTask<IReadOnlyList<TopicSuppression>> ListSuppressionsAsync(string owner, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<IReadOnlyList<TopicSuppression>>>();
+        public ValueTask<IReadOnlyList<DuplicateCluster>> FindDuplicatesAsync(Namespace ns, double threshold = 0.92, int limit = 50, CancellationToken ct = default) => Boom<ValueTask<IReadOnlyList<DuplicateCluster>>>();
+        public ValueTask<MaintenanceReport> RunMaintenanceAsync(string? owner = null, MaintenanceOptions? options = null, CancellationToken ct = default) => Boom<ValueTask<MaintenanceReport>>();
+        public ValueTask<LifecycleResult?> EndValidityAsync(string owner, Guid id, DateTimeOffset? at = null, string? reason = null, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<LifecycleResult?>>();
+        public ValueTask<IReadOnlyList<MemoryConflict>> ListConflictsAsync(string owner, ConflictState? state = ConflictState.Pending, int limit = 50, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<IReadOnlyList<MemoryConflict>>>();
+        public ValueTask<ConflictResolutionResult?> ResolveConflictAsync(string owner, Guid idA, Guid idB, ConflictResolution resolution, string? reason = null, bool includeLinkedOwners = true, CancellationToken ct = default) => Boom<ValueTask<ConflictResolutionResult?>>();
         public ValueTask<IReadOnlyList<MemoryNode>> ListByTrustAsync(MemoryTrust trust, string? owner = null, CancellationToken ct = default) => Boom<ValueTask<IReadOnlyList<MemoryNode>>>();
         public ValueTask<MemoryNode?> ConfirmAsync(Guid id, CancellationToken ct = default) => Boom<ValueTask<MemoryNode?>>();
         public ValueTask<MemoryNode?> RejectAsync(Guid id, string reason, CancellationToken ct = default) => Boom<ValueTask<MemoryNode?>>();

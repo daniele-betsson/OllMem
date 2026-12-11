@@ -130,6 +130,52 @@ public sealed partial class OllMemMemoryEngine
             await _graph.AddAsync(node.Namespace, node, ct);
     }
 
+    public async ValueTask<LifecycleResult?> EndValidityAsync(
+        string owner,
+        Guid id,
+        DateTimeOffset? at = null,
+        string? reason = null,
+        bool includeLinkedOwners = true,
+        CancellationToken ct = default)
+    {
+        var node = await FindVisibleAsync(owner, id, includeLinkedOwners, ct);
+        if (node is null)
+            return null;
+
+        var previous = node.Status;
+        if (!previous.IsCurrent())
+            throw new InvalidOperationException(
+                $"Only a current memory can stop being true; this one is {previous.ToString().ToLowerInvariant()}.");
+
+        var now = _clock.GetUtcNow();
+        var end = at ?? now;
+        if (node.TrueFrom is { } from && end < from)
+            throw new ArgumentException(
+                $"The end ({end:O}) is before the fact became true ({from:O}).", nameof(at));
+
+        var cleanReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        node.TrueUntil = end;
+        node.UpdatedAt = now;
+        if (end <= now)
+        {
+            // Retired with no successor: out of recall and the graph, still in
+            // history, and found by a trueAt recall for any instant before the end.
+            Retire(node, MemoryStatus.Superseded, successor: null);
+            node.StatusReason = cleanReason;
+            await _vectors.UpsertAsync(node, ct);
+            await _graph.RemoveAsync(node.Namespace, node.Id, ct);
+        }
+        else
+        {
+            await _vectors.UpsertAsync(node, ct);
+        }
+
+        await _audit.AppendAsync(
+            AuditAction.Lifecycle, node.Namespace, node.Id,
+            $"{(end <= now ? "no longer true" : "true until")} {end:O}{(cleanReason is null ? "" : $": {cleanReason}")}", ct);
+        return new LifecycleResult(node, previous, true);
+    }
+
     public async ValueTask<ForgetResult?> ForgetAsync(
         string owner,
         Guid id,

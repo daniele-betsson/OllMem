@@ -248,7 +248,8 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
     private const string Columns =
         "id, namespace_key, owner, scope, scope_id, statement, subject, predicate, object, " +
         "embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by, retired_at, " +
-        "project, tags, provenance, trust, reinstate_hints, status_reason, updated_at, outcome, effort, lesson";
+        "project, tags, provenance, trust, reinstate_hints, status_reason, updated_at, outcome, effort, lesson, " +
+        "conflict_with, conflict_confidence, conflict_state, conflict_reason, conflict_detected_at, true_from, true_until";
 
     private static async ValueTask UpsertAsync(SqliteConnection conn, MemoryNode node, CancellationToken ct)
     {
@@ -259,12 +260,16 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
                 (id, namespace_key, owner, scope, scope_id, statement, subject, predicate, object,
                  embedding, blob_ref, created_at, last_accessed_at, access_count, status, superseded_by,
                  retired_at, project, tags, provenance, trust, reinstate_hints, status_reason, updated_at,
-                 outcome, effort, lesson)
+                 outcome, effort, lesson,
+                 conflict_with, conflict_confidence, conflict_state, conflict_reason, conflict_detected_at,
+                 true_from, true_until)
             VALUES
                 ($id, $ns, $owner, $scope, $scopeId, $statement, $subject, $predicate, $object,
                  $embedding, $blobRef, $createdAt, $lastAccessedAt, $accessCount, $status, $supersededBy,
                  $retiredAt, $project, $tags, $provenance, $trust, $hints, $statusReason, $updatedAt,
-                 $outcome, $effort, $lesson)
+                 $outcome, $effort, $lesson,
+                 $conflictWith, $conflictConfidence, $conflictState, $conflictReason, $conflictDetectedAt,
+                 $trueFrom, $trueUntil)
             ON CONFLICT(id) DO UPDATE SET
                 statement = excluded.statement,
                 subject = excluded.subject,
@@ -285,7 +290,14 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
                 updated_at = excluded.updated_at,
                 outcome = excluded.outcome,
                 effort = excluded.effort,
-                lesson = excluded.lesson;
+                lesson = excluded.lesson,
+                conflict_with = excluded.conflict_with,
+                conflict_confidence = excluded.conflict_confidence,
+                conflict_state = excluded.conflict_state,
+                conflict_reason = excluded.conflict_reason,
+                conflict_detected_at = excluded.conflict_detected_at,
+                true_from = excluded.true_from,
+                true_until = excluded.true_until;
             """;
         cmd.Parameters.AddWithValue("$id", node.Id.ToString());
         cmd.Parameters.AddWithValue("$ns", node.Namespace.Key);
@@ -316,6 +328,15 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
         cmd.Parameters.AddWithValue("$outcome", (int)node.Outcome);
         cmd.Parameters.AddWithValue("$effort", (object?)node.Effort ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$lesson", (object?)node.Lesson ?? DBNull.Value);
+        var conflict = node.Conflict;
+        cmd.Parameters.AddWithValue("$conflictWith", (object?)conflict?.With.ToString() ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$conflictConfidence", (object?)conflict?.Confidence ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$conflictState", (object?)(int?)conflict?.State ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$conflictReason", (object?)conflict?.Reason ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(
+            "$conflictDetectedAt", conflict is null ? DBNull.Value : Iso(conflict.DetectedAt));
+        cmd.Parameters.AddWithValue("$trueFrom", node.TrueFrom is { } trueFrom ? Iso(trueFrom) : DBNull.Value);
+        cmd.Parameters.AddWithValue("$trueUntil", node.TrueUntil is { } trueUntil ? Iso(trueUntil) : DBNull.Value);
 
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -347,6 +368,16 @@ public sealed class SqliteHybridStore : IVectorStore, IGraphStore
             Outcome = r.IsDBNull(24) ? ExperienceOutcome.None : (ExperienceOutcome)r.GetInt32(24),
             Effort = r.IsDBNull(25) ? null : r.GetInt32(25),
             Lesson = r.IsDBNull(26) ? null : r.GetString(26),
+            Conflict = r.IsDBNull(27)
+                ? null
+                : new ConflictRecord(
+                    Guid.Parse(r.GetString(27)),
+                    r.IsDBNull(28) ? Conflicts.UnknownConfidence : r.GetDouble(28),
+                    r.IsDBNull(29) ? ConflictState.Pending : (ConflictState)r.GetInt32(29),
+                    r.IsDBNull(30) ? null : r.GetString(30),
+                    r.IsDBNull(31) ? ParseIso(r.GetString(11)) : ParseIso(r.GetString(31))),
+            TrueFrom = r.IsDBNull(32) ? null : ParseIso(r.GetString(32)),
+            TrueUntil = r.IsDBNull(33) ? null : ParseIso(r.GetString(33)),
         };
     }
 

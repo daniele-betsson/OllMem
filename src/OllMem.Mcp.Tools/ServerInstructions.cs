@@ -30,7 +30,13 @@ public static class ServerInstructions
         (fixes that worked, approaches that failed and why, project decisions not recorded in the repo);
         "session" sparingly, for short-lived working state. Write one standalone fact per call with absolute
         dates, and pass a subject/predicate/object triple when the fact is a relationship that can change, so
-        a later contradicting fact supersedes it. Outcome "Refreshed" means OllMem already knew it.
+        a later contradicting fact supersedes it. Outcome "Refreshed" means OllMem already knew it; "Contested"
+        means it seems to contradict an existing memory but not surely enough to retire it, so both stay
+        current until the pair is resolved.
+
+        Conflicts: ollmem_conflicts lists contested pairs (and, with state "applied", supersessions already
+        made). When you or the user know which is right, ollmem_resolve them: supersedes, both_valid,
+        false_positive, both_wrong (archives both) or reopened. Every resolution is audited and reversible.
 
         Dead ends and outcomes: the moment you give up on an approach, call ollmem_log_abandoned with the
         approach in its distinctive words (e.g. "onnxruntime on alpine"), why it failed and what worked
@@ -58,7 +64,10 @@ public static class ServerInstructions
         coming back (every recall that returned it, with its score breakdown).
 
         Past and change: pass asOf (ISO-8601) to recall or neighbors to answer as memory stood then; use
-        ollmem_history to see every version of a relation. If you wrote to a session scope, run
+        ollmem_history to see every version of a relation. When a fact has a known start or end, pass
+        trueFrom / trueUntil to remember (dates like "March 2024" or "last year" work); recall with trueAt
+        asks what was true in the world then. "We stopped using X" with no replacement is ollmem_end_validity.
+        ollmem_maintain (dryRun first) merges duplicates and rechecks old pairs into pending conflicts. If you wrote to a session scope, run
         ollmem_consolidate (dryRun first) before finishing.
 
         Use the owner identity your project or user instructions give you on every call. If your harness

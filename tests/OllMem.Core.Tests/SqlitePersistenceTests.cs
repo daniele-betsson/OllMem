@@ -110,6 +110,47 @@ public sealed class SqlitePersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_recorded_conflict_and_its_review_persist()
+    {
+        var ns = new Namespace("owner", MemoryScope.User, "u1");
+
+        var (engine1, _) = NewEngine(TimeProvider.System);
+        var older = await engine1.RememberAsync(ns, "User lives in NY", GraphEdge.Create("user", "lives in", "NY"));
+        var newer = await engine1.RememberAsync(ns, "User lives in SF", GraphEdge.Create("user", "lives in", "SF"));
+
+        var (engine2, _) = NewEngine(TimeProvider.System);
+        var conflict = Assert.Single(await engine2.ListConflictsAsync("owner", ConflictState.Applied));
+        Assert.Equal(older.Node.Id, conflict.Older.Id);
+        Assert.Equal(newer.Node.Id, conflict.Record.With);
+        Assert.Equal(1.0, conflict.Record.Confidence);
+        Assert.Equal("same subject and predicate, new value", conflict.Record.Reason);
+
+        await engine2.ResolveConflictAsync("owner", older.Node.Id, newer.Node.Id, ConflictResolution.BothWrong);
+
+        var (engine3, _) = NewEngine(TimeProvider.System);
+        var after = Assert.Single(await engine3.ListConflictsAsync("owner", ConflictState.BothWrong));
+        Assert.Equal(MemoryStatus.Archived, after.Older.Status);
+        Assert.Equal(MemoryStatus.Archived, after.Newer.Status);
+    }
+
+    [Fact]
+    public async Task A_truth_window_persists()
+    {
+        var ns = new Namespace("owner", MemoryScope.User, "u1");
+        var from = new DateTimeOffset(2019, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var until = new DateTimeOffset(2021, 6, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var (engine1, _) = NewEngine(TimeProvider.System);
+        var stored = await engine1.RememberAsync(ns, "User lived in Lisbon", GraphEdge.Create("user", "lives in", "Lisbon"),
+            truth: new TruthWindow(from, until));
+
+        var (engine2, _) = NewEngine(TimeProvider.System);
+        var detail = await engine2.GetAsync("owner", stored.Node.Id);
+        Assert.Equal((from, until), (detail!.Node.TrueFrom, detail.Node.TrueUntil));
+        Assert.Equal(MemoryStatus.Superseded, detail.Node.Status);
+    }
+
+    [Fact]
     public async Task Audit_chain_persists_and_verifies_across_restart()
     {
         var ns = new Namespace("owner", MemoryScope.User, "u1");

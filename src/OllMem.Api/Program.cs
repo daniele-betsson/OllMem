@@ -53,6 +53,13 @@ builder.Services.AddOllMemMemory(o =>
 
 builder.Services.AddProblemDetails();
 
+// Dedupe, expiry of ended facts and a reconciler recheck on a timer
+// (OllMem:Maintenance section, see MaintenanceServiceOptions).
+var maintenance = new MaintenanceServiceOptions();
+builder.Configuration.GetSection("OllMem:Maintenance").Bind(maintenance);
+builder.Services.AddSingleton(maintenance);
+builder.Services.AddHostedService<MaintenanceService>();
+
 // The ollmem_* MCP tools over streamable HTTP at /mcp, with access keys and
 // a built-in OAuth 2.1 sign-in (OllMem:Mcp section, see McpEndpointOptions).
 builder.Services.AddOllMemMcpEndpoint(builder.Configuration, apiOptions.RequireSignature);
@@ -98,7 +105,12 @@ v1.MapPost("/remember", async (RememberRequest req, HttpContext ctx, IMemoryEngi
 
     var labels = req.Project is null && req.Tags is null ? null : new WriteLabels(req.Project, req.Tags);
     return await BadInputAs400(async () =>
-        RememberResponse.From(await engine.RememberAsync(ns, req.Statement, edge, labels, ct)));
+    {
+        var now = DateTimeOffset.UtcNow;
+        var truth = TruthWindow.Of(
+            Truth.ParseOptionalDate(req.TrueFrom, now, "trueFrom"), Truth.ParseOptionalDate(req.TrueUntil, now, "trueUntil"));
+        return RememberResponse.From(await engine.RememberAsync(ns, req.Statement, edge, labels, truth, ct));
+    });
 });
 
 // Auto-extract facts from a transcript and store them (REQ-2.1).
@@ -144,12 +156,16 @@ v1.MapPost("/recall", async (RecallRequest req, HttpContext ctx, IMemoryEngine e
     if (req.MinSimilarity is < 0 or > 1)
         return Results.BadRequest(new { error = "minSimilarity must be within [0, 1]" });
 
-    var filter = req.Project is null && req.Tags is null && req.Domain is null && !req.StrictProject
-        ? null
-        : new RecallFilter(req.Project, req.Tags, req.StrictProject, req.Domain);
-    return await BadInputAs400(async () => (await engine.RecallAsync(
-            ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, filter, ct))
-        .Select(ScoredMemoryDto.From).ToList());
+    return await BadInputAs400(async () =>
+    {
+        var trueAt = Truth.ParseOptionalDate(req.TrueAt, DateTimeOffset.UtcNow, "trueAt");
+        var filter = req.Project is null && req.Tags is null && req.Domain is null && !req.StrictProject && trueAt is null
+            ? null
+            : new RecallFilter(req.Project, req.Tags, req.StrictProject, req.Domain, trueAt);
+        return (await engine.RecallAsync(
+                ns, req.Query, Math.Clamp(req.TopK, 1, 100), req.AsOf, req.MinSimilarity, filter, ct))
+            .Select(ScoredMemoryDto.From).ToList();
+    });
 });
 
 // One memory by id, whatever its status, with its supersession neighbours.
@@ -283,6 +299,78 @@ v1.MapDelete("/suppressions", async (string? owner, string? topic, HttpContext c
 
     return await engine.UnsuppressTopicAsync(ns.Owner, topic, ct) ? Results.NoContent() : Results.NotFound();
 });
+
+// Valid time: a fact stopped being true with nothing replacing it.
+memory.MapPost("/end", (Guid id, MemoryActionRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(req, ctx, async owner =>
+    {
+        var at = Truth.ParseOptionalDate(req.At, DateTimeOffset.UtcNow, "at");
+        var result = await engine.EndValidityAsync(owner, id, at, req.Reason, !IsSigned(ctx), ct);
+        return result is null ? null : LifecycleResponse.From(result);
+    }));
+
+// Dedupe and maintenance. Signed callers act only on their own owner.
+v1.MapGet("/duplicates", async (
+    string? owner, string? scope, string? scopeId, double? threshold, int? limit,
+    HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "", Scope = scope ?? "", ScopeId = scopeId ?? "" },
+            ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    return await BadInputAs400(async () =>
+    {
+        var clusters = await engine.FindDuplicatesAsync(ns, threshold ?? 0.92, Math.Clamp(limit ?? 50, 1, 500), ct);
+        return new { count = clusters.Count, clusters = clusters.Select(DuplicateClusterDto.From).ToList() };
+    });
+});
+
+v1.MapPost("/maintenance", async (MaintenanceRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = req.Owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    // Out-of-range options are an ArgumentException too, so a 400.
+    return await BadInputAs400(async () => MaintenanceResponse.From(await engine.RunMaintenanceAsync(
+        ns.Owner,
+        new MaintenanceOptions
+        {
+            DryRun = req.DryRun,
+            Dedupe = req.Dedupe,
+            Reconcile = req.Reconcile,
+            DuplicateSimilarity = req.DuplicateSimilarity,
+        },
+        ct)));
+});
+
+// The conflict review queue. Signed callers see and resolve only their own
+// owner's conflicts; a resolution the memories' states don't allow is a 409.
+v1.MapGet("/conflicts", async (string? owner, string? state, int? limit, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+{
+    if (!NamespaceResolver.TryResolve(new RememberRequest { Owner = owner ?? "" }, ctx, out var ns, out var error))
+        return Results.BadRequest(new { error });
+
+    ConflictState? filter;
+    try
+    {
+        filter = state is null ? ConflictState.Pending : Conflicts.ParseStateFilter(state);
+    }
+    catch (ArgumentException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+
+    var list = await engine.ListConflictsAsync(ns.Owner, filter, Math.Clamp(limit ?? 50, 1, 500), !IsSigned(ctx), ct);
+    return Results.Ok(new { count = list.Count, conflicts = list.Select(ConflictDto.From).ToList() });
+});
+
+v1.MapPost("/conflicts/resolve", (ResolveConflictRequest req, HttpContext ctx, IMemoryEngine engine, CancellationToken ct) =>
+    MemoryAction(new MemoryActionRequest { Owner = req.Owner ?? "" }, ctx, async owner =>
+    {
+        var result = await engine.ResolveConflictAsync(
+            owner, req.IdA, req.IdB, Conflicts.ParseResolution(req.Outcome ?? ""), req.Reason, !IsSigned(ctx), ct);
+        return result is null ? null : ResolveConflictResponse.From(result);
+    }));
 
 // Experience and the graveyard. Bad input (blank approach, effort outside
 // 1-5, an unknown outcome) is a 400.

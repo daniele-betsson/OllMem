@@ -39,6 +39,13 @@ internal sealed class MemoryNodeDocument
     [FirestoreProperty("outcome")] public int Outcome { get; set; }
     [FirestoreProperty("effort")] public int? Effort { get; set; }
     [FirestoreProperty("lesson")] public string? Lesson { get; set; }
+    [FirestoreProperty("conflictWith")] public string? ConflictWith { get; set; }
+    [FirestoreProperty("conflictConfidence")] public double? ConflictConfidence { get; set; }
+    [FirestoreProperty("conflictState")] public int? ConflictState { get; set; }
+    [FirestoreProperty("conflictReason")] public string? ConflictReason { get; set; }
+    [FirestoreProperty("conflictDetectedAt")] public string? ConflictDetectedAt { get; set; }
+    [FirestoreProperty("trueFrom")] public string? TrueFrom { get; set; }
+    [FirestoreProperty("trueUntil")] public string? TrueUntil { get; set; }
 
     public static MemoryNodeDocument From(MemoryNode node) => new()
     {
@@ -72,6 +79,13 @@ internal sealed class MemoryNodeDocument
         Outcome = (int)node.Outcome,
         Effort = node.Effort,
         Lesson = node.Lesson,
+        ConflictWith = node.Conflict?.With.ToString(),
+        ConflictConfidence = node.Conflict?.Confidence,
+        ConflictState = (int?)node.Conflict?.State,
+        ConflictReason = node.Conflict?.Reason,
+        ConflictDetectedAt = node.Conflict is { } c ? Iso(c.DetectedAt) : null,
+        TrueFrom = node.TrueFrom is { } trueFrom ? Iso(trueFrom) : null,
+        TrueUntil = node.TrueUntil is { } trueUntil ? Iso(trueUntil) : null,
     };
 
     public MemoryNode ToNode(Guid id) => new()
@@ -100,6 +114,16 @@ internal sealed class MemoryNodeDocument
         Outcome = (ExperienceOutcome)Outcome,
         Effort = Effort,
         Lesson = Lesson,
+        Conflict = string.IsNullOrEmpty(ConflictWith)
+            ? null
+            : new ConflictRecord(
+                Guid.Parse(ConflictWith),
+                ConflictConfidence ?? Conflicts.UnknownConfidence,
+                (ConflictState)(ConflictState ?? 0),
+                ConflictReason,
+                ParseIso(string.IsNullOrEmpty(ConflictDetectedAt) ? CreatedAt : ConflictDetectedAt)),
+        TrueFrom = string.IsNullOrEmpty(TrueFrom) ? null : ParseIso(TrueFrom),
+        TrueUntil = string.IsNullOrEmpty(TrueUntil) ? null : ParseIso(TrueUntil),
     };
 
     internal static byte[] EmbeddingToBytes(float[] vector) =>

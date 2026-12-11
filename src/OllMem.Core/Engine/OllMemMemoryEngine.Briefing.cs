@@ -57,7 +57,9 @@ public sealed partial class OllMemMemoryEngine
 
         var since = now.AddDays(-options.ChangeWindowDays);
         var changes = all
-            .Where(n => n.Status == MemoryStatus.Superseded && n.RetiredAt >= since && Shown(n) && InProject(n))
+            // A historical fact is stored already retired; that is not a change.
+            .Where(n => n.Status == MemoryStatus.Superseded && n.RetiredAt >= since && n.RetiredAt != n.CreatedAt &&
+                        Shown(n) && InProject(n))
             .OrderByDescending(n => n.RetiredAt)
             .Select(n =>
             {
@@ -74,6 +76,17 @@ public sealed partial class OllMemMemoryEngine
         var stale = active
             .Where(n => n.LastAccessedAt < staleBefore && InProject(n))
             .OrderBy(n => n.LastAccessedAt)
+            .ToList();
+
+        // Pairs held for review, while both sides are still current: a pair
+        // whose newer side was archived or superseded since has nothing to decide.
+        var conflicts = current
+            .Where(n => n.Conflict is { IsPending: true } && InProject(n))
+            .Select(n => byId.TryGetValue(n.Conflict!.With, out var newer) && newer.Status.IsCurrent() && Shown(newer)
+                ? new MemoryConflict(n, newer, n.Conflict)
+                : null)
+            .OfType<MemoryConflict>()
+            .OrderByDescending(c => c.Record.DetectedAt)
             .ToList();
 
         // Candidates already listed above are only counted, not repeated.
@@ -96,7 +109,9 @@ public sealed partial class OllMemMemoryEngine
             options,
             options.SkillSuggestionLimit > 0
                 ? SuggestSkills(all, projectKey, suppressions).Take(options.SkillSuggestionLimit).ToList()
-                : []);
+                : [],
+            conflicts.Take(Math.Max(0, options.ConflictLimit)).ToList(),
+            options.ConflictLimit > 0 ? conflicts.Count : 0);
     }
 
     /// <summary>

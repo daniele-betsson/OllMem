@@ -22,7 +22,16 @@ public enum AuditAction
     Trust,
 
     /// <summary>A topic was suppressed or unsuppressed for an owner.</summary>
-    Suppress
+    Suppress,
+
+    /// <summary>
+    /// A contradiction was held for review, or a recorded one was resolved,
+    /// including a supersession being undone.
+    /// </summary>
+    Conflict,
+
+    /// <summary>A maintenance pass: duplicates merged, or how far the reconciler has rechecked a namespace.</summary>
+    Maintenance
 }
 
 /// <summary>

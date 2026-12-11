@@ -182,6 +182,27 @@ public sealed class MemoryNode
     /// </summary>
     public string? Lesson { get; set; }
 
+    /// <summary>
+    /// A contradiction with a newer memory, recorded on this (the older) one
+    /// when a write superseded it or claimed to; null if none was ever recorded.
+    /// Metadata, like the lifecycle state: a sync keeps the later edit.
+    /// </summary>
+    public ConflictRecord? Conflict { get; set; }
+
+    /// <summary>
+    /// When the fact became true in the world, if known: valid time, as
+    /// opposed to <see cref="CreatedAt"/>, when OllMem learned it. Null means
+    /// unknown, which a <c>trueAt</c> recall treats as "for as long as anyone knows".
+    /// </summary>
+    public DateTimeOffset? TrueFrom { get; set; }
+
+    /// <summary>
+    /// When the fact stopped being true in the world, if it has (or will, if
+    /// in the future). Null means still true, or ended when a successor
+    /// replaced it (see <see cref="Truth.EffectiveUntil"/>).
+    /// </summary>
+    public DateTimeOffset? TrueUntil { get; set; }
+
     /// <summary>A current memory recording an abandoned approach.</summary>
     public bool IsDeadEnd => Outcome == ExperienceOutcome.Abandoned && Status.IsCurrent();
 

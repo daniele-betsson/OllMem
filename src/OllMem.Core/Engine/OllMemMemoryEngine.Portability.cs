@@ -232,6 +232,9 @@ public sealed partial class OllMemMemoryEngine
             Outcome = node.Outcome,
             Effort = node.Effort,
             Lesson = node.Lesson,
+            Conflict = node.Conflict,
+            TrueFrom = node.TrueFrom,
+            TrueUntil = node.TrueUntil,
         };
 
         await _vectors.UpsertAsync(stored, ct);
@@ -283,7 +286,9 @@ public sealed partial class OllMemMemoryEngine
                        || existing.StatusReason != incoming.StatusReason
                        || existing.Outcome != incoming.Outcome
                        || existing.Effort != incoming.Effort
-                       || existing.Lesson != incoming.Lesson;
+                       || existing.Lesson != incoming.Lesson
+                       || existing.Conflict != incoming.Conflict
+                       || existing.TrueUntil != incoming.TrueUntil;
 
             existing.Status = incoming.Status;
             existing.SupersededBy = incoming.SupersededBy;
@@ -295,6 +300,8 @@ public sealed partial class OllMemMemoryEngine
             existing.Outcome = incoming.Outcome;
             existing.Effort = incoming.Effort;
             existing.Lesson = incoming.Lesson;
+            existing.Conflict = incoming.Conflict;
+            existing.TrueUntil = incoming.TrueUntil;
             existing.UpdatedAt = incoming.UpdatedAt ?? existing.UpdatedAt;
         }
 
@@ -353,6 +360,9 @@ public sealed partial class OllMemMemoryEngine
                 foreach (var loser in ordered.Skip(1))
                 {
                     Retire(loser, MemoryStatus.Superseded, winner.Id);
+                    loser.Conflict = new ConflictRecord(
+                        winner.Id, Conflicts.RelationConfidence, ConflictState.Applied,
+                        "import: same subject and predicate", _clock.GetUtcNow());
                     await _vectors.UpsertAsync(loser, ct);
                     await _graph.RemoveAsync(ns, loser.Id, ct);
                     await _audit.AppendAsync(

@@ -70,6 +70,10 @@ inferring from timestamps:
   version of that relation, oldest first, each with `validFrom` / `validTo`.
   The current one has `validTo: null`. Reach for this when the user asks "when
   did this change" or "what did we decide before".
+- `asOf` is what OllMem *believed* then. What was *true in the world* then is
+  `trueAt` on recall, using the `trueFrom` / `trueUntil` given to remember
+  (natural-language dates work). End a fact with no replacement ("we stopped
+  using X") with `ollmem_end_validity`.
 
 ### Recall — at the start of work
 
@@ -155,8 +159,10 @@ Rules:
   response returns `supersededId`) — so prefer triples for facts that can
   change over time. Superseded facts are retained, not deleted.
 - Check the `outcome` field on the response: `Created` (new memory),
-  `Refreshed` (OllMem already knew this and only bumped its recency) or
-  `Superseded` (it replaced an older fact). A `Refreshed` result is not a
+  `Refreshed` (OllMem already knew this and only bumped its recency),
+  `Superseded` (it replaced an older fact) or `Contested` (it seems to
+  contradict `contestedId`, but not surely enough to retire it: both stay
+  current until resolved with `ollmem_resolve`). A `Refreshed` result is not a
   failure — it means the fact was already on record, possibly in different
   words, since conflicts are detected semantically as well as by triple.
 - Once per project, declare its domains with `ollmem_set_project` (e.g.
@@ -197,8 +203,8 @@ twice is harmless; the second run finds nothing left to promote.
 
 | Tool | Purpose |
 | --- | --- |
-| `ollmem_remember` | Store one fact; optional subject/predicate/object triple. |
-| `ollmem_recall` | Hybrid search (embeddings + exact-token BM25) with decay + namespace-affinity reranking; `asOf` reads the past, `minSimilarity` sets a relevance floor, `compact` returns ids + snippets. Results carry `weakMatch` — treat those as filler. Dead ends the query names come first, flagged `deadEndWarning`. |
+| `ollmem_remember` | Store one fact; optional subject/predicate/object triple, and `trueFrom`/`trueUntil` (natural-language dates) for when it was true. |
+| `ollmem_recall` | Hybrid search (embeddings + exact-token BM25) with decay + namespace-affinity reranking; `asOf` reads the past, `trueAt` asks what was true in the world then, `minSimilarity` sets a relevance floor, `compact` returns ids + snippets. Results carry `weakMatch` — treat those as filler. Dead ends the query names come first, flagged `deadEndWarning`. |
 | `ollmem_briefing` | One compact start-of-session block for an owner (and optional project): dead ends, top preferences, project facts, recent changes, stale memories, open candidates, suppressions. The session-start hook injects it. |
 | `ollmem_log_abandoned` | Record a dead end the moment you give up on an approach: `(approach, abandoned_because, reason)` plus what worked instead and an effort 1–5. The pre-tool-use hook then blocks repeats. |
 | `ollmem_record_outcome` | Record how work ended (succeeded, pivoted, abandoned) with effort 1–5, as `(task, outcome, …)`; hard-won successes rank higher. |
@@ -213,6 +219,11 @@ twice is harmless; the second run finds nothing left to promote.
 | `ollmem_forget` | Erase a memory to a tombstone; previews unless `confirm=true`, `includeHistory` erases earlier versions. |
 | `ollmem_retag` | Change tags/project without re-embedding. |
 | `ollmem_suppress` / `ollmem_unsuppress` / `ollmem_suppressions` | Hide a topic from recall and the graph for an owner (and linked owners) until lifted. |
+| `ollmem_end_validity` | Record that a fact stopped being true with nothing replacing it (`at`, default now). Retired from recall; `trueAt` recall still finds it before the end. |
+| `ollmem_find_duplicates` | Near-duplicates in one namespace from stored vectors (read-only). |
+| `ollmem_maintain` | Maintenance pass (dryRun by default): retire ended facts, archive duplicates, recheck older pairs into pending conflicts, count stale. |
+| `ollmem_conflicts` | List contradictions held for review (state `pending`, the default), or supersessions already applied, confirmed or reversed. |
+| `ollmem_resolve` | Resolve a recorded conflict between two memories: `supersedes`, `both_valid`, `false_positive`, `both_wrong` (archives both) or `reopened`. Audited and reversible. |
 | `ollmem_extract` | Mine a transcript for facts and store them in bulk. |
 | `ollmem_remember_document` | Store a document as chunks under `doc:<slug>`; re-storing the title updates changed chunks. |
 | `ollmem_why` | Why a memory was recalled: each recall that returned it, with rank and score breakdown. |

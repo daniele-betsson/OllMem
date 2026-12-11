@@ -262,12 +262,34 @@ config (see [Tuning the engine](../developer-guide/architecture.md#tuning-the-en
 | `Reconciliation:DuplicateSimilarity` | `0.92` | At or above this likeness, a new fact is treated as a restatement and the existing memory is refreshed instead |
 | `Reconciliation:CandidateSimilarity` | `0.75` | Between this and the line above, the facts are related but not obviously the same — the only band where the chat model is asked to judge |
 | `Reconciliation:MaxCandidates` | `5` | How many nearby memories to weigh up |
+| `Reconciliation:AutoSupersedeConfidence` | `0.8` | How sure the chat model must be before a contradicting fact retires an old one. Below it both stay current and the pair waits in the conflict queue. `0` retires on every verdict, as before the queue existed; `1` holds all but certain ones. A new value for the same subject and predicate always retires the old one |
 
 Lower `DuplicateSimilarity` and OllMem merges more eagerly, at the risk of
 treating two genuinely different facts as one. Raise it and you get more
 near-duplicates. Below `CandidateSimilarity` nothing is ever merged, and with
 no Ollama model running nothing is ever *retired* by meaning alone — only
 restatements are merged.
+
+---
+
+## Background maintenance
+
+The API (not the stdio MCP server, which starts once per agent session) runs a
+[maintenance pass](usage.md#maintenance-duplicates-ended-facts-older-pairs)
+over the whole store on a timer. Every change it makes is reversible: ended
+facts are retired, duplicates archived, and contradictions only held for review.
+
+| Setting (`OllMem:Maintenance:…`) | Default | What it does |
+|---------|---------|--------------|
+| `Enabled` | `true` | Run the pass in the background |
+| `IntervalHours` | `24` | Hours between passes |
+| `InitialDelayMinutes` | `10` | Wait after start-up, so a restart is never slowed |
+| `Dedupe` | `true` | Archive near-duplicates into the memory they repeat |
+| `DuplicateSimilarity` | `0.92` | How alike two memories about one subject must be to count as duplicates |
+| `Reconcile` | `true` | Recheck older pairs with the reconciler |
+| `MaxReconcileCalls` | `200` | Cap on reconciler calls (model round-trips) per pass; the rest wait for the next one |
+
+As environment variables: `OllMem__Maintenance__Enabled=false` and so on.
 
 ---
 

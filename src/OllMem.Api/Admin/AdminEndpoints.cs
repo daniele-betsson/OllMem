@@ -96,6 +96,7 @@ public static class AdminEndpoints
                     current = g.Count(n => n.Status.IsCurrent()),
                     total = g.Count(),
                     candidates = g.Count(n => n.Trust == MemoryTrust.Candidate && n.Status.IsCurrent()),
+                    conflicts = g.Count(n => n.Conflict is { IsPending: true } && n.Status.IsCurrent()),
                     namespaces = g.GroupBy(n => n.Namespace.Key)
                         .Select(ns => new
                         {
@@ -210,6 +211,72 @@ public static class AdminEndpoints
                     _ => throw new ArgumentException($"unknown action '{action}'"),
                 };
                 return result is null ? Results.NotFound() : Results.Ok(result);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Conflict(new { error = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+        });
+
+        // The conflict review queue, across every owner. Each owner is read on
+        // its own (no linked owners), so a pair appears once, under the owner
+        // whose memory it contests.
+        api.MapGet("/conflicts", async (string? state, IMemoryEngine engine, IVectorStore vectors, CancellationToken ct) =>
+        {
+            ConflictState? filter;
+            try
+            {
+                filter = state is null ? ConflictState.Pending : Conflicts.ParseStateFilter(state);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { error = ex.Message });
+            }
+
+            var owners = (await vectors.ListAllAsync(ct))
+                .Where(n => n.Conflict is not null)
+                .Select(n => n.Namespace.Owner)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            var list = new List<MemoryConflict>();
+            foreach (var owner in owners)
+                list.AddRange(await engine.ListConflictsAsync(owner, filter, 500, includeLinkedOwners: false, ct));
+
+            return Results.Ok(new
+            {
+                conflicts = list
+                    .OrderByDescending(c => c.Record.DetectedAt)
+                    .Select(c => new
+                    {
+                        state = Conflicts.ToWireName(c.Record.State),
+                        confidence = Math.Round(c.Record.Confidence, 3),
+                        reason = c.Record.Reason,
+                        detectedAt = c.Record.DetectedAt,
+                        older = AdminMemory(c.Older),
+                        newer = AdminMemory(c.Newer),
+                    })
+                    .ToList(),
+            });
+        });
+
+        api.MapPost("/conflicts/resolve", async (
+            AdminResolveRequest req, IMemoryEngine engine, IVectorStore vectors, CancellationToken ct) =>
+        {
+            var older = await vectors.GetAsync(req.Older, ct);
+            if (older is null)
+                return Results.NotFound();
+
+            try
+            {
+                var result = await engine.ResolveConflictAsync(
+                    older.Namespace.Owner, req.Older, req.Newer, Conflicts.ParseResolution(req.Outcome ?? ""),
+                    req.Reason, includeLinkedOwners: true, ct);
+                return result is null
+                    ? Results.NotFound()
+                    : Results.Ok(new { changed = result.Changed, state = Conflicts.ToWireName(result.Conflict.Record.State) });
             }
             catch (InvalidOperationException ex)
             {
@@ -355,8 +422,15 @@ public static class AdminEndpoints
         outcome = n.Outcome == ExperienceOutcome.None ? null : n.Outcome.ToString(),
         effort = n.Effort,
         lesson = n.Lesson,
+        conflict = n.Conflict is { } c
+            ? new { with = c.With, confidence = Math.Round(c.Confidence, 3), state = Conflicts.ToWireName(c.State), reason = c.Reason, detectedAt = c.DetectedAt }
+            : null,
+        trueFrom = n.TrueFrom,
+        trueUntil = n.TrueUntil,
     };
 }
+
+public sealed record AdminResolveRequest(Guid Older, Guid Newer, string? Outcome, string? Reason = null);
 
 public sealed record AdminActionRequest
 {

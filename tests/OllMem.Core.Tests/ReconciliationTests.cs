@@ -225,7 +225,7 @@ public class ReconciliationTests
     {
         using var client = new OllamaClient(Options(), new FakeOllamaHandler
         {
-            ChatContent = """{"verdict":"supersedes","candidate":1,"reason":"changed package manager"}""",
+            ChatContent = """{"verdict":"supersedes","candidate":1,"confidence":0.95,"reason":"changed package manager"}""",
         });
         var (engine, clock, _) = EngineFactory.Create(
             reconciler: new OllamaFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
@@ -244,8 +244,38 @@ public class ReconciliationTests
         Assert.Equal(clock.GetUtcNow(), first.Node.RetiredAt);
         Assert.Equal(second.Node.Id, first.Node.SupersededBy);
 
+        // ...and the supersession, with the model's confidence, for review.
+        Assert.Equal(new ConflictRecord(second.Node.Id, 0.95, ConflictState.Applied, "semantic: changed package manager", clock.GetUtcNow()),
+            first.Node.Conflict);
+
         var edges = await engine.NeighborsAsync(ns, "user");
         Assert.Equal("bun", Assert.Single(edges).Object);
+    }
+
+    [Theory]
+    [InlineData("""{"verdict":"supersedes","candidate":1,"confidence":0.4,"reason":"changed package manager"}""", 0.4)]
+    [InlineData("""{"verdict":"supersedes","candidate":1,"reason":"changed package manager"}""", Conflicts.UnknownConfidence)]
+    [InlineData("""{"verdict":"supersedes","candidate":1,"confidence":7,"reason":"changed package manager"}""", Conflicts.UnknownConfidence)]
+    public async Task Engine_holds_an_unsure_llm_supersession_for_review(string reply, double expectedConfidence)
+    {
+        using var client = new OllamaClient(Options(), new FakeOllamaHandler { ChatContent = reply });
+        var (engine, _, _) = EngineFactory.Create(
+            reconciler: new OllamaFactReconciler(client, new ThresholdFactReconciler(EngineBand), EngineBand),
+            reconciliation: EngineBand);
+        var ns = EngineFactory.UserNamespace();
+
+        var first = await engine.RememberAsync(ns, "User uses npm", GraphEdge.Create("user", "uses", "npm"));
+        var second = await engine.RememberAsync(ns, "User prefers bun", GraphEdge.Create("user", "prefers", "bun"));
+
+        Assert.Equal(RememberOutcome.Contested, second.Outcome);
+        Assert.Null(second.SupersededId);
+        Assert.Equal(first.Node.Id, second.ContestedId);
+
+        // Nothing retired: both facts are still current answers.
+        Assert.Equal(MemoryStatus.Active, first.Node.Status);
+        Assert.Equal(2, (await engine.NeighborsAsync(ns, "user")).Count);
+        Assert.Equal(ConflictState.Pending, first.Node.Conflict!.State);
+        Assert.Equal(expectedConfidence, first.Node.Conflict.Confidence);
     }
 
     [Fact]

@@ -89,10 +89,13 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         string statement,
         GraphEdge? edge = null,
         WriteLabels? labels = null,
+        TruthWindow? truth = null,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(statement))
             throw new ArgumentException("Statement must not be empty.", nameof(statement));
+        if (truth is { From: { } from, Until: { } until } && until < from)
+            throw new ArgumentException("trueUntil must not be before trueFrom.", nameof(truth));
 
         var trimmed = statement.Trim();
 
@@ -102,7 +105,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         var resolvedEdge = edge ?? SyntheticEdge(trimmed);
         return await StoreFactAsync(
             ns, trimmed, resolvedEdge, edge is not null,
-            new FactOrigin(MemoryProvenance.Remembered, MemoryTrust.Accepted, Normalize(labels)), ct);
+            new FactOrigin(MemoryProvenance.Remembered, MemoryTrust.Accepted, Normalize(labels), Truth: truth), ct);
     }
 
     public async ValueTask<IReadOnlyList<RememberResult>> ExtractAndStoreAsync(
@@ -134,7 +137,8 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         MemoryTrust Trust,
         NormalizedLabels Labels,
         ExperienceRecord? Experience = null,
-        bool Structural = false);
+        bool Structural = false,
+        TruthWindow? Truth = null);
 
     /// <summary>The outcome, effort and lesson of an experience memory, already validated.</summary>
     private sealed record ExperienceRecord(ExperienceOutcome Outcome, int? Effort, string? Lesson);
@@ -185,9 +189,20 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
 
         MemoryNode? superseded = null;
         var supersedeReason = "same subject and predicate, new value";
+        var confidence = Conflicts.RelationConfidence;
+
+        // Supersessions are recorded on the memory they retire so a review can
+        // undo them. A document revision or an experience recorded again is a
+        // new version of the same thing, not a contradiction, so it isn't.
+        var recordConflict = !origin.Structural;
+
+        // A fact whose truth already ended is history, not the current state:
+        // it is stored retired and takes no part in conflict resolution, so
+        // "user lived in Lisbon until 2021" never retires "user lives in Porto".
+        var historical = origin.Truth?.Until is { } trueUntil && trueUntil <= _clock.GetUtcNow();
 
         // --- Conflict resolution 1: exact relation (PRD REQ-2.2) --------------
-        if (explicitRelation)
+        if (explicitRelation && !historical)
         {
             var existingId = await _graph.FindByRelationAsync(ns, edge.Subject, edge.Predicate, ct);
             if (existingId is { } prevId)
@@ -207,6 +222,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                             return await RefreshAsync(ns, prev, origin, "duplicate fact refreshed", ct);
 
                         supersedeReason = "recorded again";
+                        recordConflict = false;
                     }
 
                     superseded = prev;
@@ -221,7 +237,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         // read alike but are both worth keeping, and a dead end must not
         // retire an ordinary fact (or a success) just by sounding similar. They
         // are keyed by their triple alone.
-        if (superseded is null && origin.Experience is null && !origin.Structural)
+        if (superseded is null && origin.Experience is null && !origin.Structural && !historical)
         {
             var candidates = await _vectors.SearchAsync(ns, embedding, _reconciliation.MaxCandidates, ct);
             if (candidates.Count > 0)
@@ -242,10 +258,23 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
                         case ReconcileKind.Supersedes:
                             superseded = target;
                             supersedeReason = $"semantic: {verdict.Reason}";
+                            confidence = double.IsFinite(verdict.Confidence)
+                                ? Math.Clamp(verdict.Confidence, 0, 1)
+                                : Conflicts.UnknownConfidence;
                             break;
                     }
                 }
             }
+        }
+
+        // A judgement the reconciler isn't sure of retires nothing: the older
+        // memory stays current and the pair waits for review. Only semantic
+        // verdicts can fall short; an exact relation is certain.
+        MemoryNode? contested = null;
+        if (superseded is not null && confidence < _reconciliation.AutoSupersedeConfidence)
+        {
+            contested = superseded;
+            superseded = null;
         }
 
         if (superseded is not null)
@@ -279,26 +308,55 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             Outcome = origin.Experience?.Outcome ?? ExperienceOutcome.None,
             Effort = origin.Experience?.Effort,
             Lesson = origin.Experience?.Lesson,
+            TrueFrom = origin.Truth?.From,
+            TrueUntil = origin.Truth?.Until,
         };
 
+        if (historical)
+            Retire(node, MemoryStatus.Superseded, successor: null);
+
         await _vectors.UpsertAsync(node, ct);
-        await _graph.AddAsync(ns, node, ct);
+        if (!historical)
+            await _graph.AddAsync(ns, node, ct);
 
         // The audit log is append-only and hash-chained, so it must never hold
         // memory text: a forgotten memory's words would outlive it there. A
         // digest still lets an auditor match an entry to known content.
         await _audit.AppendAsync(
             AuditAction.Create, ns, node.Id,
-            $"created ({origin.Provenance}, {origin.Trust}) {ContentDigest(statement)}", ct);
+            $"created ({origin.Provenance}, {origin.Trust}{(historical ? ", historical" : "")}) {ContentDigest(statement)}", ct);
+
+        if (contested is not null)
+        {
+            // One record per memory: a newer contradiction replaces one still
+            // pending, as the more relevant to review. The audit log keeps both.
+            contested.Conflict = new ConflictRecord(
+                node.Id, confidence, ConflictState.Pending, supersedeReason, _clock.GetUtcNow());
+            contested.UpdatedAt = _clock.GetUtcNow();
+            await _vectors.UpsertAsync(contested, ct);
+            await _audit.AppendAsync(
+                AuditAction.Conflict, ns, contested.Id,
+                $"conflict with {node.Id} held for review (confidence {confidence:0.##}; {supersedeReason})", ct);
+            return new RememberResult(node, null, RememberOutcome.Contested, contested.Id);
+        }
 
         if (superseded is null)
             return new RememberResult(node, null, RememberOutcome.Created);
 
         // Link old -> new for traceability.
         superseded.SupersededBy = node.Id;
+        if (recordConflict)
+        {
+            superseded.Conflict = new ConflictRecord(
+                node.Id, confidence, ConflictState.Applied, supersedeReason, _clock.GetUtcNow());
+        }
+
         await _vectors.UpsertAsync(superseded, ct);
         await _audit.AppendAsync(
-            AuditAction.Supersede, ns, superseded.Id, $"superseded by {node.Id} ({supersedeReason})", ct);
+            AuditAction.Supersede, ns, superseded.Id,
+            recordConflict
+                ? $"superseded by {node.Id} ({supersedeReason}; confidence {confidence:0.##})"
+                : $"superseded by {node.Id} ({supersedeReason})", ct);
 
         return new RememberResult(node, superseded.Id, RememberOutcome.Superseded);
     }
@@ -320,6 +378,15 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         {
             existing.Tags = mergedTags;
             existing.Project = project;
+            existing.UpdatedAt = _clock.GetUtcNow();
+        }
+
+        // A restatement may say when the fact became (or stops being) true.
+        if (origin.Truth is { } truth &&
+            (existing.TrueFrom is null && truth.From is not null || existing.TrueUntil is null && truth.Until is not null))
+        {
+            existing.TrueFrom ??= truth.From;
+            existing.TrueUntil ??= truth.Until;
             existing.UpdatedAt = _clock.GetUtcNow();
         }
 
@@ -361,6 +428,15 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         var floor = minSimilarity ?? _recall.MinSimilarity;
         var labelFilter = LabelFilter.From(filter);
 
+        // Valid time and transaction time are separate questions: "what was
+        // true then, as we know now" against "what did we believe then".
+        var trueAt = filter?.TrueAt;
+        if (trueAt is not null && asOf is not null)
+            throw new ArgumentException(
+                "trueAt (when a fact was true) and asOf (what was believed then) can't be combined; pass one.",
+                nameof(asOf));
+        var historicalRead = asOf is not null || trueAt is not null;
+
         // Broaden beyond the exact namespace: a fact stored under a sibling
         // scopeId, a different scope tier, or an owner explicitly linked as
         // the same identity (IOwnerLinkStore — e.g. the same person's other
@@ -378,7 +454,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
         // Dead ends the query names come first, found by a keyword pass that
         // needs no embedding. A historical recall answers about the past, so
         // it carries no present-day warnings.
-        var deadEnds = asOf is null && _recall.MaxDeadEndWarnings > 0
+        var deadEnds = !historicalRead && _recall.MaxDeadEndWarnings > 0
             ? (await FindDeadEndsAsync(linkedOwners, query, labelFilter, suppressions, ct))
                 .Take(Math.Min(topK, _recall.MaxDeadEndWarnings))
                 .ToList()
@@ -399,6 +475,17 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             exact = RankByCosine(
                 await ValidAtAsync(await _vectors.ListHistoryAsync(ns, ct), at, ct), queryEmbedding, candidateCount);
             pool = await ValidAtAsync(await _vectors.ListOwnersHistoryAsync(linkedOwners, ct), at, ct);
+        }
+        else if (trueAt is { } world)
+        {
+            // Superseded facts were true before they were replaced, so this
+            // reads the full history too, judged by each fact's truth window.
+            var history = await _vectors.ListOwnersHistoryAsync(linkedOwners, ct);
+            var historyById = history.GroupBy(n => n.Id).ToDictionary(g => g.Key, g => g.First());
+            pool = history.Where(n => Truth.WasTrueAt(n, world, historyById)).ToList();
+            exact = RankByCosine(
+                pool.Where(n => string.Equals(n.Namespace.Key, ns.Key, StringComparison.OrdinalIgnoreCase)).ToList(),
+                queryEmbedding, candidateCount);
         }
         else
         {
@@ -506,7 +593,7 @@ public sealed partial class OllMemMemoryEngine : IMemoryEngine
             // the decay inputs are left exactly as they were. Filler that came
             // back only to fill topK is not a use of the memory either;
             // counting it would let noise earn recency.
-            if (asOf is null && !item.WeakMatch)
+            if (!historicalRead && !item.WeakMatch)
             {
                 // Recall counts as access: update stats feeding the decay model.
                 Touch(item.Node);

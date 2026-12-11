@@ -37,6 +37,100 @@ public class ApiIntegrationTests : IClassFixture<ApiIntegrationTests.OfflineFact
     }
 
     [Fact]
+    public async Task Conflicts_are_listed_and_resolved_over_rest()
+    {
+        var owner = $"owner-{Guid.NewGuid():N}";
+        async Task<Guid> Remember(string statement, string city)
+        {
+            var res = await _client.PostAsJsonAsync("/v1/remember", new
+            {
+                owner, scope = "user", scopeId = "u1", statement, subject = "user", predicate = "lives in", @object = city,
+            });
+            res.EnsureSuccessStatusCode();
+            return (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("memory").GetProperty("id").GetGuid();
+        }
+
+        var older = await Remember("User lives in Lisbon", "Lisbon");
+        var newer = await Remember("User lives in Porto", "Porto");
+
+        // A relation supersession is applied, so the default (pending) list is empty.
+        var pending = await _client.GetFromJsonAsync<JsonElement>($"/v1/conflicts?owner={owner}");
+        Assert.Equal(0, pending.GetProperty("count").GetInt32());
+
+        var applied = await _client.GetFromJsonAsync<JsonElement>($"/v1/conflicts?owner={owner}&state=applied");
+        var conflict = Assert.Single(applied.GetProperty("conflicts").EnumerateArray());
+        Assert.Equal(older, conflict.GetProperty("older").GetProperty("id").GetGuid());
+        Assert.Equal(newer, conflict.GetProperty("newer").GetProperty("id").GetGuid());
+        Assert.Equal(1.0, conflict.GetProperty("confidence").GetDouble());
+
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await _client.GetAsync($"/v1/conflicts?owner={owner}&state=open")).StatusCode);
+
+        // Undoing it would leave two current answers to one relation.
+        var refused = await _client.PostAsJsonAsync("/v1/conflicts/resolve", new { owner, idA = older, idB = newer, outcome = "both_valid" });
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+
+        var bad = await _client.PostAsJsonAsync("/v1/conflicts/resolve", new { owner, idA = older, idB = newer, outcome = "maybe" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+
+        var unknown = await _client.PostAsJsonAsync("/v1/conflicts/resolve", new { owner, idA = older, idB = Guid.NewGuid(), outcome = "both_wrong" });
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+
+        var resolved = await _client.PostAsJsonAsync("/v1/conflicts/resolve", new { owner, idA = newer, idB = older, outcome = "both_wrong", reason = "user moved away" });
+        resolved.EnsureSuccessStatusCode();
+        var body = await resolved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(body.GetProperty("changed").GetBoolean());
+        Assert.Equal("applied", body.GetProperty("previousState").GetString());
+        Assert.Equal("both_wrong", body.GetProperty("conflict").GetProperty("state").GetString());
+        Assert.Equal("Archived", body.GetProperty("conflict").GetProperty("older").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Truth_windows_end_validity_and_maintenance_over_rest()
+    {
+        var owner = $"owner-{Guid.NewGuid():N}";
+        var remember = await _client.PostAsJsonAsync("/v1/remember", new
+        {
+            owner, scope = "user", scopeId = "u1", statement = "We use Traefik as the ingress",
+            subject = "we", predicate = "ingress", @object = "Traefik", trueFrom = "March 2024",
+        });
+        remember.EnsureSuccessStatusCode();
+        var memory = (await remember.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("memory");
+        var id = memory.GetProperty("id").GetGuid();
+        Assert.Equal(new DateTimeOffset(2024, 3, 1, 0, 0, 0, TimeSpan.Zero), memory.GetProperty("trueFrom").GetDateTimeOffset());
+
+        var badDate = await _client.PostAsJsonAsync("/v1/remember", new
+        {
+            owner, scope = "user", scopeId = "u1", statement = "x", trueFrom = "soonish",
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, badDate.StatusCode);
+
+        var ended = await _client.PostAsJsonAsync($"/v1/memories/{id}/end", new { owner, at = "2025-06-01", reason = "moved" });
+        ended.EnsureSuccessStatusCode();
+        Assert.Equal("Superseded", (await ended.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("memory").GetProperty("status").GetString());
+
+        async Task<int> Recall(string? trueAt) =>
+            (await (await _client.PostAsJsonAsync("/v1/recall", new
+            {
+                owner, scope = "user", scopeId = "u1", query = "ingress traefik", trueAt,
+            })).Content.ReadFromJsonAsync<JsonElement>()).GetArrayLength();
+
+        Assert.Equal(0, await Recall(null));
+        Assert.Equal(1, await Recall("2024-12"));
+        Assert.Equal(0, await Recall("2023"));
+
+        var duplicates = await _client.GetFromJsonAsync<JsonElement>($"/v1/duplicates?owner={owner}&scope=user&scopeId=u1");
+        Assert.Equal(0, duplicates.GetProperty("count").GetInt32());
+
+        var maintenance = await _client.PostAsJsonAsync("/v1/maintenance", new { owner, dryRun = true });
+        maintenance.EnsureSuccessStatusCode();
+        Assert.True((await maintenance.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("dryRun").GetBoolean());
+
+        var bad = await _client.PostAsJsonAsync("/v1/maintenance", new { owner, duplicateSimilarity = 3.0 });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+    }
+
+    [Fact]
     public async Task Health_returns_ok()
     {
         var res = await _client.GetAsync("/health");

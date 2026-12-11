@@ -66,6 +66,9 @@ public sealed record BundleMemory
     public string? Outcome { get; init; }
     public int? Effort { get; init; }
     public string? Lesson { get; init; }
+    public BundleConflict? Conflict { get; init; }
+    public DateTimeOffset? TrueFrom { get; init; }
+    public DateTimeOffset? TrueUntil { get; init; }
 
     public static BundleMemory From(MemoryNode n) => new()
     {
@@ -94,6 +97,11 @@ public sealed record BundleMemory
         Outcome = n.Outcome == ExperienceOutcome.None ? null : n.Outcome.ToString(),
         Effort = n.Effort,
         Lesson = n.Lesson,
+        Conflict = n.Conflict is { } c
+            ? new BundleConflict(c.With, c.Confidence, c.State.ToString(), c.Reason, c.DetectedAt)
+            : null,
+        TrueFrom = n.TrueFrom,
+        TrueUntil = n.TrueUntil,
     };
 
     /// <summary>
@@ -123,6 +131,16 @@ public sealed record BundleMemory
         Outcome = Outcome is null ? ExperienceOutcome.None : ParseEnum<ExperienceOutcome>(Outcome, nameof(Outcome)),
         Effort = Effort,
         Lesson = Lesson,
+        Conflict = Conflict is { } c
+            ? new ConflictRecord(
+                c.With,
+                double.IsFinite(c.Confidence) ? Math.Clamp(c.Confidence, 0, 1) : Conflicts.UnknownConfidence,
+                ParseEnum<ConflictState>(c.State, "Conflict.State"),
+                c.Reason,
+                c.DetectedAt)
+            : null,
+        TrueFrom = TrueFrom,
+        TrueUntil = TrueUntil,
     };
 
     public static string EncodeEmbedding(float[] embedding) =>
@@ -178,3 +196,11 @@ public sealed record ImportResult(
     int OwnerLinksAdded,
     int SuppressionsAdded,
     bool DryRun);
+
+/// <summary>A memory's recorded conflict, as a bundle carries it.</summary>
+public sealed record BundleConflict(
+    Guid With,
+    double Confidence,
+    string State,
+    string? Reason,
+    DateTimeOffset DetectedAt);

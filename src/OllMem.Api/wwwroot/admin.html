@@ -75,6 +75,7 @@
   <nav id="tabs">
     <button data-tab="memories" class="on">Memories</button>
     <button data-tab="candidates">Candidates<span id="candCount" class="count" hidden></span></button>
+    <button data-tab="conflicts">Conflicts<span id="confCount" class="count" hidden></span></button>
     <button data-tab="owners">Owners &amp; links</button>
     <button data-tab="suppressions">Suppressions</button>
     <button data-tab="audit">Audit</button>
@@ -108,6 +109,16 @@
     <h2>Candidates awaiting a person</h2>
     <p class="muted">Facts extracted or consolidated by a model start as candidates and rank lower until you confirm them. Agents can't confirm or reject; only this panel and <span class="mono">ollmem-mcp trust</span> can.</p>
     <div id="candTable"></div>
+  </section>
+
+  <section id="conflicts">
+    <h2>Conflicts</h2>
+    <p class="muted">When a new fact seems to replace an older one but the reconciler isn't sure, both stay current and the pair waits here. Supersessions already applied are listed under <i>applied</i>, so a wrong one can be undone. Every resolution is audited and can be reopened.</p>
+    <div class="bar"><select id="confState">
+      <option value="pending">Pending</option><option value="applied">Applied</option><option value="confirmed">Confirmed</option>
+      <option value="both_valid">Both valid</option><option value="false_positive">False positive</option><option value="both_wrong">Both wrong</option><option value="all">All</option>
+    </select></div>
+    <div id="confTable"></div>
   </section>
 
   <section id="owners">
@@ -192,7 +203,7 @@ $("loginForm").onsubmit = (e) => { e.preventDefault(); adminKey = $("loginKey").
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll("main > section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
-  ({ candidates: loadCandidates, owners: renderOwners, suppressions: loadSuppressions, audit: loadAudit })[b.dataset.tab]?.();
+  ({ candidates: loadCandidates, conflicts: loadConflicts, owners: renderOwners, suppressions: loadSuppressions, audit: loadAudit })[b.dataset.tab]?.();
 });
 
 // ---- Overview and filters --------------------------------------------------
@@ -206,6 +217,8 @@ async function loadOverview() {
   }
   const cands = overview.owners.reduce((n, o) => n + o.candidates, 0);
   $("candCount").hidden = cands === 0; $("candCount").textContent = cands;
+  const confs = overview.owners.reduce((n, o) => n + (o.conflicts ?? 0), 0);
+  $("confCount").hidden = confs === 0; $("confCount").textContent = confs;
   fillNamespaces();
   $("status").innerHTML = `${overview.owners.length} owners · ${overview.owners.reduce((n, o) => n + o.current, 0)} current memories · <a href="/graph">Graph</a>`;
 }
@@ -336,6 +349,29 @@ async function loadCandidates() {
     catch (e) { toast(e.message); }
   });
 }
+
+// ---- Conflicts -------------------------------------------------------------
+const RESOLUTIONS = [["supersedes", "Newer replaces older", "primary"], ["both_valid", "Both valid", ""],
+  ["false_positive", "Not related", ""], ["both_wrong", "Both wrong", "danger"], ["reopened", "Reopen", ""]];
+async function loadConflicts() {
+  const data = await api("/conflicts?state=" + encodeURIComponent($("confState").value));
+  const side = (m, label) => `<div class="small muted">${label} · ${pill(m.status)} ${esc(m.owner)} ${esc(m.scope)}/${esc(m.scopeId)} · ${when(m.createdAt)} · <a href="#" data-id="${m.id}">${m.id.slice(0, 8)}</a></div><div class="stmt">${esc(m.statement)}</div>`;
+  $("confTable").innerHTML = !data.conflicts.length ? `<p class="muted">Nothing here.</p>` :
+    `<table><tr><th>Newer</th><th>Older</th><th>Confidence</th><th></th></tr>` + data.conflicts.map(c => `
+      <tr><td>${side(c.newer, "newer")}</td><td>${side(c.older, "older")}</td>
+      <td class="small">${pill(c.state)}<div>${c.confidence}</div><div class="muted">${esc(c.reason)}</div><div class="muted">${when(c.detectedAt)}</div></td>
+      <td style="white-space:nowrap">${RESOLUTIONS.filter(([o]) => o !== "reopened" || c.state !== "pending").map(([o, label, cls]) =>
+        `<button class="btn ${cls}" data-older="${c.older.id}" data-newer="${c.newer.id}" data-outcome="${o}">${label}</button>`).join(" ")}</td></tr>`).join("") + `</table>`;
+  $("confTable").querySelectorAll("button").forEach(b => b.onclick = async () => {
+    const reason = prompt("Reason (optional, kept in the audit log)");
+    if (reason === null) return;
+    try { await post("/conflicts/resolve", { older: b.dataset.older, newer: b.dataset.newer, outcome: b.dataset.outcome, reason: reason || null }); toast(`Resolved: ${b.dataset.outcome}`); }
+    catch (e) { toast(e.message); return; }
+    await loadOverview(); loadConflicts();
+  });
+  $("confTable").querySelectorAll("a[data-id]").forEach(a => a.onclick = (ev) => { ev.preventDefault(); selected = a.dataset.id; $("tabs").querySelector('[data-tab="memories"]').click(); showDetail(selected); });
+}
+$("confState").onchange = loadConflicts;
 
 // ---- Owners and links ------------------------------------------------------
 function renderOwners() {
