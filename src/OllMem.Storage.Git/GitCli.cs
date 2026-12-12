@@ -19,7 +19,18 @@ internal sealed class GitCli
 {
     private readonly string _workingDirectory;
 
-    public GitCli(string workingDirectory) => _workingDirectory = workingDirectory;
+    private readonly TimeSpan? _networkTimeout;
+
+    public GitCli(string workingDirectory, TimeSpan? networkTimeout = null)
+    {
+        _workingDirectory = workingDirectory;
+        _networkTimeout = networkTimeout;
+    }
+
+    // The commands that talk to a remote, and so can stall on it for ever. Local
+    // commands are never interrupted: killing one can leave index.lock behind.
+    private static bool UsesNetwork(string[] args) =>
+        args is ["fetch" or "push" or "pull" or "clone" or "ls-remote", ..];
 
     public async Task<GitResult> RunAsync(CancellationToken ct, params string[] args)
     {
@@ -41,11 +52,55 @@ internal sealed class GitCli
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start 'git'. Is git installed and on PATH?");
 
-        var stdout = process.StandardOutput.ReadToEndAsync(ct);
-        var stderr = process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct);
+        if (!UsesNetwork(args))
+        {
+            var output = process.StandardOutput.ReadToEndAsync(ct);
+            var error = process.StandardError.ReadToEndAsync(ct);
+            await process.WaitForExitAsync(ct);
 
-        return new GitResult(process.ExitCode, await stdout, await stderr);
+            return new GitResult(process.ExitCode, await output, await error);
+        }
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (_networkTimeout is { } limit)
+            deadline.CancelAfter(limit);
+
+        // WaitAsync, because a helper git leaves behind can hold the pipes open
+        // after git itself has gone, and a pipe read can't always be cancelled.
+        var stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+        var stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        try
+        {
+            await process.WaitForExitAsync(deadline.Token);
+            return new GitResult(
+                process.ExitCode,
+                await stdout.WaitAsync(deadline.Token),
+                await stderr.WaitAsync(deadline.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            // The transfer runs in child processes (ssh, git-remote-https), so
+            // the whole tree has to go, not just git.
+            Kill(process);
+            ct.ThrowIfCancellationRequested();
+            return new GitResult(
+                TimedOutExitCode, "",
+                $"git {args[0]} timed out after {_networkTimeout!.Value.TotalSeconds:0} s and was stopped");
+        }
+    }
+
+    private const int TimedOutExitCode = 124;
+
+    private static void Kill(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException)
+        {
+            // It exited, or part of the tree did, while we were stopping it.
+        }
     }
 
     public async Task<GitResult> RunCheckedAsync(CancellationToken ct, params string[] args)

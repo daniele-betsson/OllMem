@@ -12,8 +12,10 @@ namespace OllMem.Storage.Git;
 /// automatic merge, push — with the configured remote so every machine or
 /// agent pointed at the same remote shares the same memory.
 ///
-/// All file and git access is serialised through <see cref="Gate"/> so a pull
-/// can never rewrite files mid-read or mid-write.
+/// All file access, commits and merges are serialised through <see cref="Gate"/>
+/// so a pull can never rewrite files mid-read or mid-write. Fetch and push leave
+/// the working tree alone and run outside it, so a slow or stalled remote never
+/// holds up a memory read or write.
 /// </summary>
 public sealed class GitStoreContext : IAsyncDisposable
 {
@@ -21,6 +23,7 @@ public sealed class GitStoreContext : IAsyncDisposable
     private readonly ILogger? _logger;
     private readonly GitCli _git;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly SemaphoreSlim _syncGate = new(1, 1); // one sync at a time
     private readonly string[] _identityArgs;
     private readonly Timer? _commitTimer;
     private readonly Timer? _syncTimer;
@@ -56,7 +59,9 @@ public sealed class GitStoreContext : IAsyncDisposable
         AuditDirectory = Path.Combine(Root, "audit");
         LinksDirectory = Path.Combine(Root, "links");
         SuppressionsDirectory = Path.Combine(Root, "suppressions");
-        _git = new GitCli(Root);
+        _git = new GitCli(Root, options.NetworkTimeoutSeconds > 0
+            ? TimeSpan.FromSeconds(options.NetworkTimeoutSeconds)
+            : null);
         _identityArgs =
         [
             "-c", $"user.name={options.AuthorName}",
@@ -66,6 +71,9 @@ public sealed class GitStoreContext : IAsyncDisposable
 
         EnsureRepositoryAsync().GetAwaiter().GetResult();
         WriterId = LoadOrCreateWriterId();
+
+        if (HasRemote)
+            StartupSync();
 
         if (options.CommitDebounceMs > 0)
             _commitTimer = new Timer(_ => FireAndForget(CommitOnTimerAsync), null, Timeout.Infinite, Timeout.Infinite);
@@ -87,15 +95,24 @@ public sealed class GitStoreContext : IAsyncDisposable
     /// </summary>
     public async ValueTask<bool> SyncAsync(CancellationToken ct = default)
     {
-        await _gate.WaitAsync(ct);
+        await _syncGate.WaitAsync(ct);
         try
         {
-            await CommitPendingLockedAsync("ollmem: memory update", ct);
-            return !HasRemote || await FetchMergePushLockedAsync(ct);
+            await _gate.WaitAsync(ct);
+            try
+            {
+                await CommitPendingLockedAsync("ollmem: memory update", ct);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+
+            return !HasRemote || await FetchMergePushAsync(ct);
         }
         finally
         {
-            _gate.Release();
+            _syncGate.Release();
         }
     }
 
@@ -129,10 +146,24 @@ public sealed class GitStoreContext : IAsyncDisposable
 
         // Writes that never got committed (process killed before the debounce
         // fired) are still on disk; fold them into a commit before syncing.
+        // Nothing else can hold the gate yet.
         await CommitPendingLockedAsync("ollmem: recover unsynced memory", default);
+    }
 
-        if (HasRemote)
-            await FetchMergePushLockedAsync(default);
+    // A reachable remote syncs before the store is used, so a new process sees
+    // what other machines wrote; a slow one must not hold up startup.
+    private void StartupSync()
+    {
+        var sync = Task.Run(() => SyncAsync().AsTask());
+        var wait = TimeSpan.FromSeconds(Math.Max(0, _options.StartupSyncWaitSeconds));
+        if (Task.WhenAny(sync, Task.Delay(wait)).GetAwaiter().GetResult() == sync)
+        {
+            sync.GetAwaiter().GetResult();
+            return;
+        }
+
+        _logger?.LogWarning("The first git sync is slow; carrying on while it finishes in the background.");
+        FireAndForget(() => sync);
     }
 
     private string LoadOrCreateWriterId()
@@ -155,7 +186,8 @@ public sealed class GitStoreContext : IAsyncDisposable
         return id;
     }
 
-    // ---- commit / sync (callers must hold the gate) --------------------------
+    // ---- commit / sync -------------------------------------------------------
+    // Methods named "Locked" need the gate held by the caller.
 
     private async Task<bool> CommitPendingLockedAsync(string message, CancellationToken ct)
     {
@@ -168,7 +200,8 @@ public sealed class GitStoreContext : IAsyncDisposable
         return true;
     }
 
-    private async Task<bool> FetchMergePushLockedAsync(CancellationToken ct)
+    // Called under the sync gate, never under the gate.
+    private async Task<bool> FetchMergePushAsync(CancellationToken ct)
     {
         // Fetch → merge → push, retrying when another machine pushes in
         // between (git rejects the push, we merge their commit and try again).
@@ -177,8 +210,19 @@ public sealed class GitStoreContext : IAsyncDisposable
             var fetch = await _git.RunAsync(ct, "fetch", "origin", _options.Branch);
             if (fetch.Success)
             {
-                if (!await IntegrateFetchedLockedAsync(ct))
-                    return false;
+                await _gate.WaitAsync(ct);
+                try
+                {
+                    // Memories may have been written during the fetch, and a
+                    // merge needs a clean tree.
+                    await CommitPendingLockedAsync("ollmem: memory update", ct);
+                    if (!await IntegrateFetchedLockedAsync(ct))
+                        return false;
+                }
+                finally
+                {
+                    _gate.Release();
+                }
             }
             else if (!fetch.StdErr.Contains("couldn't find remote ref"))
             {
@@ -361,5 +405,6 @@ public sealed class GitStoreContext : IAsyncDisposable
         }
 
         _gate.Dispose();
+        _syncGate.Dispose();
     }
 }

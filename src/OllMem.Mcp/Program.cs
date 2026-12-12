@@ -199,6 +199,8 @@ static void AddStorage(IServiceCollection services, StorageSpec spec, bool readO
                 o.Branch = spec.GitBranch ?? o.Branch;
                 if (spec.GitSyncSeconds is { } seconds)
                     o.SyncIntervalSeconds = seconds;
+                if (spec.GitTimeoutSeconds is { } limit)
+                    o.NetworkTimeoutSeconds = limit;
                 if (readOnly)
                 {
                     // Read the local clone as it is; the MCP server keeps it synced.
@@ -506,7 +508,8 @@ internal sealed record StorageSpec(
     string? GitRemote = null,
     string? GitBranch = null,
     int? GitSyncSeconds = null,
-    string? FirestoreDatabase = null)
+    string? FirestoreDatabase = null,
+    int? GitTimeoutSeconds = null)
 {
     public static StorageSpec FromEnvironment()
     {
@@ -517,7 +520,8 @@ internal sealed record StorageSpec(
                 "git", git,
                 Environment.GetEnvironmentVariable("OLLMEM_GIT_REMOTE"),
                 Environment.GetEnvironmentVariable("OLLMEM_GIT_BRANCH"),
-                int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_GIT_SYNC_SECONDS"), out var s) ? s : null);
+                int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_GIT_SYNC_SECONDS"), out var s) ? s : null,
+                GitTimeoutSeconds: int.TryParse(Environment.GetEnvironmentVariable("OLLMEM_GIT_TIMEOUT_SECONDS"), out var t) ? t : null);
         }
 
         var firestore = Environment.GetEnvironmentVariable("OLLMEM_FIRESTORE_PROJECT");

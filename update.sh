@@ -30,10 +30,14 @@
 # ollmem.env, downloads what the new choice needs, and offers to re-embed
 # stored memories when the search model changed.
 #
+# AI tools are set up like by install.sh: memory notes it wrote are refreshed,
+# and a tool found without OllMem is offered it (non-interactively only with
+# --register). Existing MCP registrations are left as they are.
+#
 # What it never touches: ollmem.env answers you gave at install time (other
 # than the model lines, and only when you ask to change them), the master
 # key, stored memories (except new vectors after a search-model switch, when
-# you agree), MCP client registrations, anyone else's hooks in the agents'
+# you agree), existing MCP client registrations, anyone else's hooks in the agents'
 # hook files, and services you did not install.
 
 set -euo pipefail
@@ -80,6 +84,9 @@ Options:
   --llamacpp-model SPEC                   In-process chat model: ollama:<name>[:<tag>],
                                           a .gguf path, or download
   --no-reembed         Don't re-embed stored memories after a search-model switch
+  --register           Set up every AI tool found without OllMem: register the
+                       MCP server and add the memory note
+  --no-instructions    Leave every tool's instructions file alone
   --hooks              Install OllMem's hooks for every agent found without them
                        (Claude Code, Cursor, GitHub Copilot CLI, Gemini CLI)
   --hooks-clients LIST Only these agents, comma-separated: claude,cursor,copilot,gemini
@@ -97,6 +104,7 @@ EOF
 
 OPT_PREFIX=""; OPT_ADD=""; OPT_PORT=""
 NO_PULL=false; NONINTERACTIVE=false
+OPT_REGISTER=false; NO_NOTES=false
 OPT_HOOKS=false; NO_HOOKS=false; OPT_HOOKS_OWNER=""; OPT_HOOKS_CLIENTS=""
 OPT_MODELS=false; OPT_MATCHING=""; OPT_EMBEDDINGS=""; OPT_CHAT=""
 OPT_OLLAMA_ENDPOINT=""; OPT_EMBED_MODEL=""; OPT_CHAT_MODEL=""
@@ -108,6 +116,8 @@ while [ $# -gt 0 ]; do
     --add)     OPT_ADD=${2:?--add needs a value}; shift 2 ;;
     --port)    OPT_PORT=${2:?--port needs a value}; shift 2 ;;
     --no-pull) NO_PULL=true; shift ;;
+    --register) OPT_REGISTER=true; shift ;;
+    --no-instructions) NO_NOTES=true; shift ;;
     --hooks)   OPT_HOOKS=true; shift ;;
     --no-hooks) NO_HOOKS=true; shift ;;
     --hooks-owner) OPT_HOOKS_OWNER=${2:?--hooks-owner needs a value}; shift 2 ;;
@@ -520,6 +530,23 @@ if $BUILD_MCP && ! $NO_HOOKS; then
 fi
 
 # ---------------------------------------------------------------------------
+# AI tools — MCP registration and memory notes (see scripts/harness-setup.sh)
+# ---------------------------------------------------------------------------
+
+HARNESS_STATE=""
+if $BUILD_MCP; then
+  . "$REPO_ROOT/scripts/harness-setup.sh"
+  NOTE_OWNER=${OPT_HOOKS_OWNER:-$(hooks_owner)}
+  HARNESS_ADD_ALL=$OPT_REGISTER
+  HARNESS_REFRESH=false
+  HARNESS_NOTES=true
+  $NO_NOTES && HARNESS_NOTES=false
+  printf '\n'
+  info "Checking your AI tools"
+  harness_setup "$PREFIX/bin/ollmem-mcp" "${NOTE_OWNER:-$(id -un)}"
+fi
+
+# ---------------------------------------------------------------------------
 # Restart a running API service so the update takes effect immediately
 # ---------------------------------------------------------------------------
 
@@ -659,6 +686,10 @@ if $CHANGE_MODELS; then
   models_summary
   note "               restart open agent sessions (Claude Code, Cursor, …): their"
   note "               ollmem-mcp servers keep the old models until they start again"
+fi
+if [ -n "$HARNESS_STATE" ]; then
+  echo "  AI tools:"
+  printf '%s' "$HARNESS_STATE"
 fi
 if [ -n "$HOOKS_STATE" ]; then
   echo "  Agent hooks:"

@@ -22,7 +22,9 @@
 # generated master encryption key when persistence is on), creates
 # ready-to-run launchers, smoke-tests what it built, and can register the
 # MCP server with Claude Desktop, Claude Code, Cursor, VS Code (GitHub
-# Copilot), the GitHub Copilot CLI/desktop app, the Gemini CLI and Codex.
+# Copilot), the GitHub Copilot CLI/desktop app, Copilot in Rider and the other
+# JetBrains IDEs, the Gemini CLI and Codex, and can add a short memory note to
+# their instructions files.
 #
 # Usage:
 #   ./install.sh                 interactive install (run from the repo root)
@@ -115,6 +117,7 @@ Options:
   --hooks-clients LIST       Agents to offer hooks to, comma-separated: claude,cursor,copilot,gemini
                              (default: every one found on this machine)
   --no-hooks                 Don't install any agent hooks
+  --no-instructions          Don't add OllMem's memory note to any instructions file
   --yes, -y                  Non-interactive: never prompt, use flags/defaults
                              (requires --mode, --matching (or --embeddings and
                              --chat) and --persistence)
@@ -137,7 +140,7 @@ OPT_GIT_BRANCH=""; OPT_GIT_SYNC=""; OPT_MASTER_KEY=""
 OPT_FIRESTORE_PROJECT=""; OPT_FIRESTORE_DATABASE=""; OPT_FIRESTORE_CREDENTIALS=""
 OPT_DEPLOY_FIREBASE=false; OPT_FIREBASE_PROJECT=""; OPT_CLOUD_REGION=""
 OPT_SERVICE=false; OPT_REQUIRE_SIGNATURE=false
-OPT_HOOKS_OWNER=""; OPT_HOOKS_CLIENTS=""; NO_HOOKS=false
+OPT_HOOKS_OWNER=""; OPT_HOOKS_CLIENTS=""; NO_HOOKS=false; NO_NOTES=false
 NONINTERACTIVE=false; UNINSTALL=false; PURGE=false
 
 while [ $# -gt 0 ]; do
@@ -172,6 +175,7 @@ while [ $# -gt 0 ]; do
     --hooks-owner)     OPT_HOOKS_OWNER=${2:?--hooks-owner needs a value}; shift 2 ;;
     --hooks-clients)   OPT_HOOKS_CLIENTS=${2:?--hooks-clients needs a value}; shift 2 ;;
     --no-hooks)        NO_HOOKS=true; shift ;;
+    --no-instructions) NO_NOTES=true; shift ;;
     --yes|-y)          NONINTERACTIVE=true; shift ;;
     --uninstall)       UNINSTALL=true; shift ;;
     --purge)           PURGE=true; shift ;;
@@ -276,83 +280,8 @@ random_key() {
 
 OS=$(uname -s)
 
-# ---------------------------------------------------------------------------
-# MCP client catalogue (used by install and uninstall)
-# ---------------------------------------------------------------------------
-# Each JSON-file-based client has a config path and a jq filter that adds /
-# removes the "ollmem" server entry. Claude Code is CLI-based and handled
-# separately.
-
-case "$OS" in
-  Darwin)
-    CLAUDE_DESKTOP_CFG="$HOME/Library/Application Support/Claude/claude_desktop_config.json"
-    VSCODE_USER_DIR="$HOME/Library/Application Support/Code/User"
-    ;;
-  *)
-    CLAUDE_DESKTOP_CFG="${XDG_CONFIG_HOME:-$HOME/.config}/Claude/claude_desktop_config.json"
-    VSCODE_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/Code/User"
-    ;;
-esac
-VSCODE_MCP_CFG="$VSCODE_USER_DIR/mcp.json"
-CURSOR_MCP_CFG="$HOME/.cursor/mcp.json"
-COPILOT_MCP_CFG="$HOME/.copilot/mcp-config.json"
-GEMINI_CFG="$HOME/.gemini/settings.json"
-CODEX_CFG="${CODEX_HOME:-$HOME/.codex}/config.toml"
-
-ADD_MCPSERVERS='.mcpServers.ollmem = {"command":$cmd,"args":[]}'
-ADD_VSCODE='.servers.ollmem = {"type":"stdio","command":$cmd,"args":[]}'
-ADD_COPILOT='.mcpServers.ollmem = {"type":"local","command":$cmd,"args":[],"tools":["*"]}'
-DEL_MCPSERVERS='del(.mcpServers.ollmem)'
-DEL_VSCODE='del(.servers.ollmem)'
-
-# Codex keeps its MCP servers in TOML ([mcp_servers.NAME] tables), which jq
-# can't edit. codex_add CMD appends the table unless one is there already;
-# codex_remove deletes it (and its sub-tables such as [mcp_servers.ollmem.env]).
-# Both keep a .bak of the previous file.
-codex_add() {
-  local cmd=$1 escaped
-  if [ -f "$CODEX_CFG" ] && grep -q '^\[mcp_servers\.ollmem\]' "$CODEX_CFG"; then
-    return 0
-  fi
-  mkdir -p "$(dirname -- "$CODEX_CFG")"
-  [ -f "$CODEX_CFG" ] && cp -- "$CODEX_CFG" "$CODEX_CFG.bak"
-  escaped=$(printf '%s' "$cmd" | sed 's/\\/\\\\/g; s/"/\\"/g')
-  {
-    [ -s "$CODEX_CFG" ] && printf '\n'
-    printf '[mcp_servers.ollmem]\ncommand = "%s"\nargs = []\n' "$escaped"
-  } >> "$CODEX_CFG"
-}
-
-codex_remove() {
-  local tmp
-  [ -f "$CODEX_CFG" ] && grep -q '^\[mcp_servers\.ollmem[].]' "$CODEX_CFG" || return 0
-  tmp=$(mktemp)
-  awk '
-    /^\[/ { skip = ($0 ~ /^\[mcp_servers\.ollmem[].]/) }
-    !skip { print }
-  ' "$CODEX_CFG" > "$tmp" && cp -- "$CODEX_CFG" "$CODEX_CFG.bak" && mv -- "$tmp" "$CODEX_CFG"
-}
-
-# edit_json FILE FILTER [CMD] — apply a jq filter to FILE (creating it when it
-# doesn't exist), keeping a .bak of the previous version. Returns non-zero if
-# the file exists but isn't valid JSON.
-edit_json() {
-  local file=$1 filter=$2 cmd=${3-} tmp
-  command -v jq >/dev/null 2>&1 || return 1
-  tmp=$(mktemp)
-  if [ -s "$file" ]; then
-    if jq --arg cmd "$cmd" "$filter" "$file" > "$tmp" 2>/dev/null; then
-      cp -- "$file" "$file.bak"
-      mv -- "$tmp" "$file"
-    else
-      rm -f "$tmp"
-      return 1
-    fi
-  else
-    mkdir -p "$(dirname -- "$file")"
-    jq -n --arg cmd "$cmd" "$filter" > "$tmp" && mv -- "$tmp" "$file"
-  fi
-}
+# Every AI tool OllMem can be set up in (shared with update.sh).
+. "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/scripts/harness-setup.sh"
 
 # ---------------------------------------------------------------------------
 # Agent hook catalogue (used by install and uninstall)
@@ -420,7 +349,7 @@ do_uninstall() {
 
   printf '\n%s\n' "${BOLD}Uninstalling OllMem from $prefix${RESET}"
   note "removes: built apps, launchers, ~/.local/bin symlinks, services,"
-  note "and the 'ollmem' entry from MCP client configs."
+  note "the 'ollmem' entry from MCP client configs, and OllMem's memory notes."
   if ! $PURGE; then
     note "keeps:   ollmem.env (master key!) and stored memories — use --purge to delete those too."
   fi
@@ -446,20 +375,13 @@ do_uninstall() {
     fi
   done
 
-  # MCP client configs.
-  local file
-  for file in "$CLAUDE_DESKTOP_CFG" "$CURSOR_MCP_CFG" "$COPILOT_MCP_CFG" "$GEMINI_CFG"; do
-    if [ -f "$file" ]; then
-      edit_json "$file" "$DEL_MCPSERVERS" || warn "could not update $file — remove the 'ollmem' entry manually"
-    fi
+  # MCP registrations and memory notes.
+  local harness
+  for harness in $HARNESSES; do
+    harness_unregister "$harness" \
+      || warn "could not update the $(harness_label "$harness") config — remove the 'ollmem' entry by hand"
+    harness_note_remove "$harness"
   done
-  if [ -f "$VSCODE_MCP_CFG" ]; then
-    edit_json "$VSCODE_MCP_CFG" "$DEL_VSCODE" || warn "could not update $VSCODE_MCP_CFG — remove the 'ollmem' entry manually"
-  fi
-  if command -v claude >/dev/null 2>&1; then
-    claude mcp remove -s user ollmem >/dev/null 2>&1 || true
-  fi
-  codex_remove || warn "could not update $CODEX_CFG — remove the [mcp_servers.ollmem] table manually"
 
   # Agent hooks (user-level files) — while the launcher still exists.
   local client
@@ -1226,10 +1148,6 @@ fi
 # 12. Register the MCP server with your AI tools
 # ---------------------------------------------------------------------------
 
-REGISTERED=""; MANUAL_HINTS=""
-
-add_manual_hint() { MANUAL_HINTS="${MANUAL_HINTS}  - $1"$'\n'; }
-
 HOOKS_STATE=""
 add_hooks_state() { HOOKS_STATE="${HOOKS_STATE}    - $1"$'\n'; }
 
@@ -1254,23 +1172,6 @@ install_agent_hooks() {
   return 1
 }
 
-register_json_client() { # label file filter
-  local label=$1 file=$2 filter=$3
-  if ! command -v jq >/dev/null 2>&1; then
-    add_manual_hint "$label: merge $PREFIX/mcp-config.json into $file (jq not installed, can't do it for you)"
-    return 0
-  fi
-  if confirm "Register OllMem with $label?" y; then
-    if edit_json "$file" "$filter" "$MCP_CMD"; then
-      REGISTERED="${REGISTERED}  - $label ($file)"$'\n'
-    else
-      warn "$file exists but isn't valid JSON — left untouched"
-      add_manual_hint "$label: add the 'ollmem' server to $file by hand"
-    fi
-  fi
-  return 0
-}
-
 if $INSTALL_MCP; then
   MCP_SNIPPET="$PREFIX/mcp-config.json"
   cat > "$MCP_SNIPPET" <<EOF
@@ -1284,73 +1185,6 @@ if $INSTALL_MCP; then
 }
 EOF
   chmod 600 "$MCP_SNIPPET"
-
-  printf '\n'
-  info "Registering the MCP server with your AI tools (detected ones only)"
-
-  # Claude Desktop
-  if [ -d "$(dirname -- "$CLAUDE_DESKTOP_CFG")" ]; then
-    register_json_client "Claude Desktop" "$CLAUDE_DESKTOP_CFG" "$ADD_MCPSERVERS"
-    if [ -f "$CLAUDE_DESKTOP_CFG" ]; then note "restart Claude Desktop to load it"; fi
-  else
-    add_manual_hint "Claude Desktop: merge $PREFIX/mcp-config.json into $CLAUDE_DESKTOP_CFG"
-  fi
-
-  # Claude Code (CLI-based registration)
-  if command -v claude >/dev/null 2>&1; then
-    if confirm "Register OllMem with Claude Code (claude mcp add)?" y; then
-      if claude mcp add -s user ollmem "$MCP_CMD" >/dev/null 2>&1; then
-        REGISTERED="${REGISTERED}  - Claude Code (user scope)"$'\n'
-      else
-        warn "claude mcp add failed — run it yourself: claude mcp add -s user ollmem $MCP_CMD"
-      fi
-    fi
-  else
-    add_manual_hint "Claude Code: claude mcp add -s user ollmem $MCP_CMD"
-  fi
-
-
-  # Cursor
-  if [ -d "$HOME/.cursor" ]; then
-    register_json_client "Cursor" "$CURSOR_MCP_CFG" "$ADD_MCPSERVERS"
-  else
-    add_manual_hint "Cursor: merge $PREFIX/mcp-config.json into ~/.cursor/mcp.json"
-  fi
-
-  # VS Code (GitHub Copilot agent mode reads the user-level mcp.json)
-  if [ -d "$VSCODE_USER_DIR" ]; then
-    register_json_client "VS Code (GitHub Copilot)" "$VSCODE_MCP_CFG" "$ADD_VSCODE"
-  else
-    add_manual_hint "VS Code (GitHub Copilot): add to $VSCODE_MCP_CFG under \"servers\" with \"type\": \"stdio\""
-  fi
-
-  # GitHub Copilot CLI / desktop app
-  if [ -d "$HOME/.copilot" ] || command -v copilot >/dev/null 2>&1; then
-    register_json_client "GitHub Copilot (CLI / desktop app)" "$COPILOT_MCP_CFG" "$ADD_COPILOT"
-  else
-    add_manual_hint "GitHub Copilot (CLI / desktop app): add to ~/.copilot/mcp-config.json under \"mcpServers\""
-  fi
-
-  # Gemini CLI
-  if [ -d "$HOME/.gemini" ] || command -v gemini >/dev/null 2>&1; then
-    register_json_client "Gemini CLI" "$GEMINI_CFG" "$ADD_MCPSERVERS"
-  else
-    add_manual_hint "Gemini CLI: merge $PREFIX/mcp-config.json into ~/.gemini/settings.json"
-  fi
-
-  # OpenAI Codex CLI
-  if [ -d "$(dirname -- "$CODEX_CFG")" ] || command -v codex >/dev/null 2>&1; then
-    if confirm "Register OllMem with Codex ($CODEX_CFG)?" y; then
-      if codex_add "$MCP_CMD"; then
-        REGISTERED="${REGISTERED}  - Codex ($CODEX_CFG)"$'\n'
-      else
-        warn "could not update $CODEX_CFG"
-        add_manual_hint "Codex: add [mcp_servers.ollmem] with command = \"$MCP_CMD\" to $CODEX_CFG"
-      fi
-    fi
-  else
-    add_manual_hint "Codex: add [mcp_servers.ollmem] with command = \"$MCP_CMD\" to $CODEX_CFG"
-  fi
 
   # Agent hooks: briefing at session start, dead-end guard before shell and
   # file-writing tool calls, memory extraction at session end.
@@ -1386,6 +1220,14 @@ EOF
       done
     fi
   fi
+
+  printf '\n'
+  info "Setting up your AI tools (detected ones only)"
+  HARNESS_ADD_ALL=$NONINTERACTIVE
+  HARNESS_REFRESH=true
+  HARNESS_NOTES=true
+  $NO_NOTES && HARNESS_NOTES=false
+  harness_setup "$MCP_CMD" "${HOOKS_OWNER:-${OPT_HOOKS_OWNER:-${EXISTING_OWNER:-${OLLMEM_OWNER:-$(id -un)}}}}"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1437,18 +1279,19 @@ fi
 if $INSTALL_MCP; then
   echo "  MCP server command:   $MCP_CMD"
   echo "  MCP client snippet:   $PREFIX/mcp-config.json"
-  if [ -n "$REGISTERED" ]; then
-    echo "  Registered with:"
-    printf '%s' "$REGISTERED"
+  if [ -n "$HARNESS_STATE" ]; then
+    echo "  AI tools:"
+    printf '%s' "$HARNESS_STATE"
   fi
   if [ -n "$HOOKS_STATE" ]; then
     echo "  Agent hooks:"
     printf '%s' "$HOOKS_STATE"
   fi
-  if [ -n "$MANUAL_HINTS" ]; then
-    echo "  Not detected here — register manually if you use them:"
-    printf '%s' "$MANUAL_HINTS"
+  if [ -n "$HARNESS_HINTS" ]; then
+    echo "  Not detected here — set up by hand if you use them:"
+    printf '%s' "$HARNESS_HINTS"
   fi
+  note "restart any open AI tools so they load OllMem"
 fi
 printf '\n'
 

@@ -112,6 +112,8 @@ OLLMEM_MASTER_KEY_BASE64=<same key> \
 | `OllMem:Git:RemoteUrl` | `OLLMEM_GIT_REMOTE` | none | Remote to sync with; leave empty for local-only versioned memory |
 | `OllMem:Git:Branch` | `OLLMEM_GIT_BRANCH` | `main` | Branch that carries the memory |
 | `OllMem:Git:SyncIntervalSeconds` | `OLLMEM_GIT_SYNC_SECONDS` | `60` | How often to commit+pull+push in the background (`0` = only at startup/shutdown) |
+| `OllMem:Git:NetworkTimeoutSeconds` | `OLLMEM_GIT_TIMEOUT_SECONDS` | `120` | Longest one fetch or push may take before it's stopped and retried at the next sync (`0` = no limit) |
+| `OllMem:Git:StartupSyncWaitSeconds` | — | `10` | How long startup waits for the first sync before it continues in the background |
 | `OllMem:Git:CommitDebounceMs` | — | `2000` | Quiet time after a write before it's committed, so one action = one commit |
 | `OllMem:Git:AuthorName` / `AuthorEmail` | — | `OllMem Memory` / `ollmem@localhost` | Committer identity on memory commits |
 
@@ -119,6 +121,9 @@ OLLMEM_MASTER_KEY_BASE64=<same key> \
 
 - Writes hit the local disk immediately — being offline never loses data; the
   next successful sync catches the remote up.
+- A slow or stalled remote never holds up reading or writing memory: fetch and
+  push run on the side, under the time limit above. A very large memory repo on
+  a slow link may need a longer one.
 - Two machines editing the *same* memory at once is merged sensibly
   (a supersede wins; usage counters take the maximum). Everything else can't
   conflict by design.

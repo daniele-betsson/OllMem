@@ -45,4 +45,16 @@ public sealed class GitStoreOptions
     /// dispose.
     /// </summary>
     public int SyncIntervalSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// The longest a single fetch or push may take before it is stopped. The
+    /// memory stays local and the next sync retries. <c>0</c> means no limit.
+    /// </summary>
+    public int NetworkTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>
+    /// How long opening the store waits for the first sync. A slower one carries
+    /// on in the background, so startup never hangs on the remote.
+    /// </summary>
+    public int StartupSyncWaitSeconds { get; set; } = 10;
 }

@@ -26,8 +26,9 @@ a mix of both, or simple keyword matching), where memories should
 live (SQLite / git-synced / Google Cloud Firestore / in-memory), then installs
 dependencies, builds everything, writes the configuration, smoke-tests the
 result, and can register the MCP server with Claude Desktop, Claude Code,
-Cursor, VS Code (GitHub Copilot), the GitHub Copilot CLI/desktop app, the
-Gemini CLI and Codex. With Firestore persistence it can also deploy the API to Firebase
+Cursor, VS Code (GitHub Copilot), the GitHub Copilot CLI/desktop app, Copilot
+in Rider and other JetBrains IDEs, the Gemini CLI and Codex, and adds a short
+memory note to their instructions files. With Firestore persistence it can also deploy the API to Firebase
 (Cloud Run + Firebase Hosting), so your memory is reachable from every machine
 and cloud agent:
 

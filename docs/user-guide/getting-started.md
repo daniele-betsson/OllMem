@@ -11,7 +11,9 @@ Five minutes from zero to your first stored memory.
 > dependencies, builds OllMem, generates the master encryption key, writes all
 > configuration and launchers into `~/.ollmem`, smoke-tests the result, and can
 > register the MCP server with your AI tools (Claude Desktop, Claude Code,
-> Cursor, VS Code / GitHub Copilot, the Copilot CLI, Gemini CLI), symlink the
+> Cursor, VS Code / GitHub Copilot, the Copilot CLI, Copilot in Rider and other
+> JetBrains IDEs, Gemini CLI, Codex), add a short memory note to their
+> instructions files (`--no-instructions` to skip), symlink the
 > launchers into `~/.local/bin`, install OllMem's [agent
 > hooks](usage.md#agent-hooks) for Claude Code, Cursor, the Copilot CLI and
 > the Gemini CLI (a memory briefing at session start, a dead-end guard,
@@ -31,7 +33,11 @@ Five minutes from zero to your first stored memory.
 > component your original install skipped — an MCP-only installation is
 > offered the HTTP API, which serves the dashboard, and agents found without
 > OllMem's hooks are offered them (`./update.sh --help`). Installed hooks are
-> refreshed to the rebuilt launcher. `./update.sh --models` asks the model
+> refreshed to the rebuilt launcher. AI tools found without OllMem are offered
+> the MCP registration and memory note too (non-interactively with
+> `./update.sh --yes --register`); existing registrations are left alone. Claude
+> Desktop and Cursor keep their instructions inside the app, so no note is
+> written for them. `./update.sh --models` asks the model
 > question again: it rewrites only the model lines of `ollmem.env`, downloads
 > what the new choice needs, and offers to re-embed stored memories when the
 > search model changed (or non-interactively, e.g.
