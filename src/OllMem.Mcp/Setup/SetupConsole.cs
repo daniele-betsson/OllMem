@@ -113,20 +113,20 @@ internal sealed class SetupConsole(bool nonInteractive)
     /// <summary>Whether a command is on PATH (install.sh's <c>command -v</c>).</summary>
     public static bool OnPath(string name) => Resolve(name) is not null;
 
-    /// <summary>A command's full path on PATH, or null.</summary>
-    public static string? Resolve(string name)
+    /// <summary>A command's full path on PATH, or null. Passes over matches <paramref name="skip"/> accepts.</summary>
+    public static string? Resolve(string name, Func<string, bool>? skip = null, string? searchPath = null)
     {
         if (Path.IsPathRooted(name))
             return File.Exists(name) ? name : null;
         var extensions = OperatingSystem.IsWindows()
             ? (Environment.GetEnvironmentVariable("PATHEXT") ?? ".EXE;.CMD;.BAT").Split(';', StringSplitOptions.RemoveEmptyEntries)
             : [""];
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var dir in (searchPath ?? Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             foreach (var ext in extensions)
             {
                 var candidate = Path.Combine(dir.Trim('"'), name + ext.ToLowerInvariant());
-                if (File.Exists(candidate))
+                if (File.Exists(candidate) && skip?.Invoke(candidate) != true)
                     return candidate;
             }
         }

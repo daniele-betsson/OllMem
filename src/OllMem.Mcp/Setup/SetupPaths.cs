@@ -63,7 +63,25 @@ internal static class SetupPaths
                 return sibling;
         }
 
-        return SetupConsole.Resolve(name);
+        return ToolOnPath(name);
+    }
+
+    /// <summary>
+    /// The tool on PATH, passing over an installation's own launcher (install.sh links
+    /// those into ~/.local/bin under the tools' names). Taking one for the tool would
+    /// write a launcher that runs itself for ever.
+    /// </summary>
+    internal static string? ToolOnPath(string name, string? searchPath = null) =>
+        SetupConsole.Resolve(name, IsLauncher, searchPath);
+
+    // A launcher, or a link to one: it sits in the bin/ beside an installation's ollmem.env.
+    private static bool IsLauncher(string path)
+    {
+        var target = File.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName ?? Path.GetFullPath(path);
+        return Path.GetDirectoryName(target) is { } bin
+            && Path.GetFileName(bin).Equals("bin", StringComparison.OrdinalIgnoreCase)
+            && Path.GetDirectoryName(bin) is { } prefix
+            && File.Exists(Path.Combine(prefix, OllMem.Core.Configuration.OllMemEnvFile.FileName));
     }
 
     // ------------------------------------------------------------ per-user data

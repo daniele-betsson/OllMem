@@ -287,6 +287,33 @@ public class SetupTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(prefix, "app")));
     }
 
+    [Fact]
+    public void A_launcher_on_PATH_is_never_taken_for_the_tool_it_starts()
+    {
+        // Arrange: an installation whose launcher is linked into ~/.local/bin, ahead of the real tool
+        var name = "ollmem-api" + (OperatingSystem.IsWindows() ? ".exe" : "");
+        string Touch(params string[] parts)
+        {
+            var path = Path.Combine([_root, .. parts]);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "");
+            return path;
+        }
+
+        Touch("inst", "ollmem.env");
+        var launcher = Touch("inst", "bin", name);
+        var tool = Touch("tools", name);
+        var linked = Prefix("linked");
+        Directory.CreateDirectory(linked);
+        if (!OperatingSystem.IsWindows()) // links need a privilege there
+            File.CreateSymbolicLink(Path.Combine(linked, name), launcher);
+        var launchers = string.Join(Path.PathSeparator, linked, Path.GetDirectoryName(launcher));
+
+        // Act + Assert
+        Assert.Null(SetupPaths.ToolOnPath("ollmem-api", launchers));
+        Assert.Equal(tool, SetupPaths.ToolOnPath("ollmem-api", launchers + Path.PathSeparator + Path.GetDirectoryName(tool)));
+    }
+
     [Theory]
     [InlineData("0.0.0-local.20261218085112", true)]
     [InlineData("0.1.0", false)]
