@@ -1,6 +1,7 @@
 using OllMem.Core;
 using OllMem.Core.Hooks;
 using OllMem.Core.Models;
+using OllMem.Mcp;
 using OllMem.Models.Ollama;
 using OllMem.Models.LlamaCpp;
 using OllMem.Models.Onnx;
@@ -176,7 +177,7 @@ if (hookMode)
 builder.Services
     .AddMcpServer(o => o.ServerInstructions = OllMem.Mcp.ServerInstructions.Text)
     .WithStdioServerTransport()
-    .WithToolsFromAssembly(typeof(OllMem.Mcp.OllMemMemoryTools).Assembly);
+    .WithOllMemTools();
 
 await builder.Build().RunAsync();
 return 0;
