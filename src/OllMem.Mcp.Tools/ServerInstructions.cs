@@ -11,6 +11,15 @@ public static class ServerInstructions
     public const string Text = """
         OllMem is your persistent, cross-session memory. Use it actively.
 
+        Choosing scope and scopeId: ask who the memory is about. The person, whatever the project (preferences,
+        environment, "always / never do X") is scope "user", scopeId = the owner id. The work (project facts and
+        decisions, lessons, fixes, dead ends, outcomes) is scope "agent", scopeId = your agent id, e.g.
+        "claude-code" or "cursor"; add project when it belongs to one repository. Only useful in this
+        conversation is scope "session", scopeId = the session id. If unsure, use "agent". Ids given in your
+        project or user instructions win. Examples: "prefers bun over npm" is user; "the API tests need Docker
+        running" is agent with project; "halfway through renaming X" is session. Recall searches every scope
+        whichever you pass, so there it only sets what ranks first (default agent).
+
         At the start of a session: call ollmem_briefing (owner, and project = the repository name) unless a
         hook already injected an "OllMem briefing". Never retry an approach it lists under dead ends.
 
@@ -26,10 +35,7 @@ public static class ServerInstructions
         compact=true for a cheap first pass, then ollmem_get for the ids you need.
 
         As you learn: call ollmem_remember the moment you learn something durable, not in a batch at the
-        end. Scope "user" for the user's preferences and environment; "agent" for lessons about how to work
-        (fixes that worked, approaches that failed and why, project decisions not recorded in the repo);
-        "session" sparingly, for short-lived working state. Write one standalone fact per call with absolute
-        dates, and pass a subject/predicate/object triple when the fact is a relationship that can change, so
+        end; use "session" sparingly. Write one standalone fact per call with absolute dates, and pass a subject/predicate/object triple when the fact is a relationship that can change, so
         a later contradicting fact supersedes it. Outcome "Refreshed" means OllMem already knew it; "Contested"
         means it seems to contradict an existing memory but not surely enough to retire it, so both stay
         current until the pair is resolved.

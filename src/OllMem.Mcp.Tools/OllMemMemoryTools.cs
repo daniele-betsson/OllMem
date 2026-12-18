@@ -25,14 +25,15 @@ public static partial class OllMemMemoryTools
     };
 
     [McpServerTool(Name = "ollmem_remember")]
-    [Description("Store a single fact in the agent's permanent memory. Scope is one of: user, agent, session. " +
+    [Description("Store a single fact in the agent's permanent memory. Choose the scope by who the fact is about: the person " +
+                 "(user) or the work (agent). " +
                  "Optionally provide an explicit subject/predicate/object relationship triple; contradicting " +
                  "facts for the same subject+predicate automatically supersede the old value.")]
     public static async Task<string> RememberAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope (user id, agent id, or session id).")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("The fact to remember, as a natural-language statement.")] string statement,
         [Description("Optional relationship subject, e.g. 'user'.")] string? subject = null,
         [Description("Optional relationship predicate, e.g. 'lives in'.")] string? predicate = null,
@@ -76,8 +77,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> ExtractAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("Raw conversation transcript to mine for facts.")] string transcript,
         [Description("Optional project for every extracted fact.")] string? project = null,
         [Description("Optional tags for every extracted fact.")] string[]? tags = null,
@@ -113,9 +114,9 @@ public static partial class OllMemMemoryTools
     public static async Task<string> RecallAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
         [Description("Natural-language query describing what to recall.")] string query,
+        [Description(ScopeGuide.RecallScope)] string? scope = null,
+        [Description(ScopeGuide.RecallScopeId)] string? scopeId = null,
         [Description("Maximum number of memories to return (1-100). Default 5.")] int topK = 5,
         [Description("Optional ISO-8601 instant, e.g. '2026-01-31T00:00:00Z'. Recall the memory as it stood " +
                      "then: facts recorded later are invisible and facts retired since are current again. " +
@@ -134,7 +135,9 @@ public static partial class OllMemMemoryTools
                      "then, including ones replaced since. Can't be combined with asOf.")] string? trueAt = null,
         CancellationToken ct = default)
     {
-        var ns = ResolveNamespace(owner, scope, scopeId);
+        // Reading the wrong scope only reorders results, so recall has a default;
+        // a write to the wrong scope is kept, so the writing tools have none.
+        var ns = ResolveNamespace(owner, string.IsNullOrWhiteSpace(scope) ? "agent" : scope, scopeId);
         var at = ParseDate(trueAt, nameof(trueAt));
         var filter = project is null && tags is null && domain is null && !strictProject && at is null
             ? null
@@ -215,8 +218,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> ListAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("Optional status filter: Active, Deprioritised, Archived, Superseded, Consolidated or Forgotten.")]
         string? status = null,
         [Description("How many memories to skip. Default 0.")] int offset = 0,
@@ -356,8 +359,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> NeighborsAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("Entity to inspect, e.g. 'user'.")] string subject,
         [Description("Optional predicate filter, e.g. 'lives in'.")] string? predicate = null,
         [Description("Optional ISO-8601 instant to traverse the graph as it stood then.")] string? asOf = null,
@@ -375,8 +378,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> HistoryAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("Entity to inspect, e.g. 'user'.")] string subject,
         [Description("Optional predicate filter, e.g. 'lives in'.")] string? predicate = null,
         CancellationToken ct = default)
@@ -488,12 +491,12 @@ public static partial class OllMemMemoryTools
         throw new McpException($"asOf must be an ISO-8601 instant, e.g. '2026-01-31T00:00:00Z'.");
     }
 
-    private static Namespace ResolveNamespace(string owner, string scope, string scopeId)
+    private static Namespace ResolveNamespace(string owner, string scope, string? scopeId)
     {
         if (string.IsNullOrWhiteSpace(owner))
             throw new McpException("owner is required.");
         if (!Enum.TryParse<MemoryScope>(scope, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
-            throw new McpException("scope must be one of: user, agent, session.");
+            throw new McpException("scope must be one of: user, agent, session. " + ScopeGuide.Scope);
 
         return new Namespace(owner, parsed, string.IsNullOrWhiteSpace(scopeId) ? "default" : scopeId);
     }

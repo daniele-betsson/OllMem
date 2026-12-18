@@ -20,8 +20,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> RememberDocumentAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("The document's title; documents are keyed by it.")] string title,
         [Description("The document's full text (at most 2,000,000 characters).")] string text,
         [Description("paragraph, sentence, markdown or fixed. Default paragraph.")] string strategy = "paragraph",

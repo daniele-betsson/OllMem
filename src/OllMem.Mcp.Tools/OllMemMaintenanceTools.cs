@@ -36,8 +36,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> FindDuplicatesAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("Cosine similarity (0-1] at or above which two memories are duplicates. Default 0.92.")]
         double threshold = 0.92,
         [Description("Maximum clusters to return (1-200). Default 20.")] int limit = 20,

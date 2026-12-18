@@ -18,8 +18,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> LogAbandonedAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session. Usually agent.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("The approach that was abandoned, e.g. 'onnxruntime on alpine'.")] string approach,
         [Description("Why it was abandoned, e.g. 'SIGILL on musl'.")] string reason,
         [Description("Optional: what worked instead, e.g. 'debian-slim base image'.")] string? insteadUse = null,
@@ -44,8 +44,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> RecordOutcomeAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session. Usually agent.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("The task, e.g. 'migrate the API to .NET 10'.")] string task,
         [Description("succeeded, pivoted or abandoned.")] string outcome,
         [Description("Optional effort, 1 (trivial) to 5 (hard-won).")] int? effort = null,
