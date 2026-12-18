@@ -43,12 +43,13 @@ public static class McpEndpoint
         services
             .AddMcpServer(o => o.ServerInstructions = ServerInstructions.Text + HttpInstructions)
             .WithHttpTransport(o => o.Stateless = true)
-            .WithToolsFromAssembly(typeof(OllMemMemoryTools).Assembly)
             .WithRequestFilters(filters => filters.AddCallToolFilter(next => async (context, ct) =>
             {
                 McpOwnerPolicy.Apply(context.Params?.Arguments, McpOwnerPolicy.AllowedOwners(context.User));
                 return await next(context, ct);
-            }));
+            }))
+            // After the owner policy, which fills in the key's default owner.
+            .WithOllMemTools();
 
         return services;
     }

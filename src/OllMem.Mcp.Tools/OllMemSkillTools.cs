@@ -20,8 +20,8 @@ public static partial class OllMemMemoryTools
     public static async Task<string> SetProjectAsync(
         IMemoryEngine engine,
         [Description("Owner identity (e.g. tenant or signing key).")] string owner,
-        [Description("Memory tier: user, agent, or session. Usually agent.")] string scope,
-        [Description("Identifier within the scope.")] string scopeId,
+        [Description(ScopeGuide.Scope)] string scope,
+        [Description(ScopeGuide.ScopeId)] string scopeId,
         [Description("The project, e.g. the repository name.")] string name,
         [Description("Its domains, e.g. ['rust', 'docker'] (at most 20).")] string[] domains,
         [Description("Optional stack, free text, e.g. '.NET 10, ASP.NET Core, SQLite'.")] string? stack = null,

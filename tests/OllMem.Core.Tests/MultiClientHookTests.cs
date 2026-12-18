@@ -60,7 +60,11 @@ public sealed class MultiClientHookTests : IDisposable
         var start = await HookAsync(engine, Event(new { hook_event_name = "sessionStart", session_id = "c1", workspace_roots = new[] { Work } }),
             "session-start", "--client", "cursor", "--owner", "owner1");
         using (var reply = JsonDocument.Parse(start.Out))
-            Assert.Contains("owner 'owner1'", reply.RootElement.GetProperty("additional_context").GetString());
+        {
+            var context = reply.RootElement.GetProperty("additional_context").GetString();
+            Assert.Contains("owner 'owner1'", context);
+            Assert.Contains("is scope 'agent', scopeId 'cursor'", context);
+        }
 
         var deny = await HookAsync(engine, Event(new
         {

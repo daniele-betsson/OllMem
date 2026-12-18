@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
+using OllMem.Mcp;
 
 namespace OllMem.Core.Tests;
 
@@ -99,6 +100,10 @@ public class McpHttpEndpointTests(McpHttpEndpointTests.KeyedFactory factory) : I
         var (_, recalled) = await CallToolAsync(_client, Key, "ollmem_recall",
             new { owner = "ALICE", scope = "user", scopeId = "u1", query = statement });
         Assert.Contains(statement, ToolText(recalled));
+
+        // The key's default owner is filled in before required arguments are checked.
+        var (_, ownerless) = await CallToolAsync(_client, Key, "ollmem_recall", new { query = statement });
+        Assert.Contains(statement, ToolText(ownerless));
     }
 
     [Fact]
@@ -245,6 +250,63 @@ public class McpHttpAnonymousTests(ApiIntegrationTests.OfflineFactory factory) :
 
         var metadata = await _client.GetAsync("/.well-known/oauth-authorization-server");
         Assert.Equal(HttpStatusCode.NotFound, metadata.StatusCode);
+    }
+
+    private async Task<(bool IsError, string Text)> ToolAsync(string tool, object arguments)
+    {
+        var (status, message) = await McpHttpEndpointTests.CallToolAsync(_client, null, tool, arguments);
+        Assert.Equal(HttpStatusCode.OK, status);
+        var result = message!.Value.GetProperty("result");
+        return (result.TryGetProperty("isError", out var e) && e.GetBoolean(),
+            result.GetProperty("content")[0].GetProperty("text").GetString()!);
+    }
+
+    [Fact]
+    public async Task Recall_without_a_scope_searches_every_scope_and_ranks_agent_first()
+    {
+        // Arrange
+        var owner = $"owner-{Guid.NewGuid():N}";
+        const string statement = "Deploys run through the blue pipeline";
+        await ToolAsync("ollmem_remember", new { owner, scope = "user", scopeId = owner, statement });
+        await ToolAsync("ollmem_remember", new { owner, scope = "agent", scopeId = "cursor", statement });
+
+        // Act
+        var (isError, text) = await ToolAsync("ollmem_recall", new { owner, query = "blue pipeline deploys", compact = true });
+
+        // Assert
+        Assert.False(isError, text);
+        using var hits = JsonDocument.Parse(text);
+        Assert.Equal([$"{owner}/agent/cursor", $"{owner}/user/{owner}"],
+            hits.RootElement.EnumerateArray().Select(h => h.GetProperty("namespace").GetString()!));
+    }
+
+    [Fact]
+    public async Task A_call_missing_required_arguments_is_told_which_and_how_to_choose_them()
+    {
+        // Act
+        var (isError, text) = await ToolAsync("ollmem_remember", new { owner = "someone", statement = "x" });
+        var (nothingError, nothing) = await ToolAsync("ollmem_recall", new { });
+
+        // Assert
+        Assert.True(isError);
+        Assert.StartsWith("ollmem_remember needs scope, scopeId.", text);
+        Assert.Contains(ScopeGuide.Scope, text);
+        Assert.Contains(ScopeGuide.ScopeId, text);
+        Assert.True(nothingError);
+        Assert.StartsWith("ollmem_recall needs owner, query.", nothing);
+    }
+
+    [Fact]
+    public async Task An_unknown_scope_is_told_how_to_choose_one()
+    {
+        // Act
+        var (isError, text) = await ToolAsync("ollmem_remember",
+            new { owner = "someone", scope = "project", scopeId = "x", statement = "x" });
+
+        // Assert
+        Assert.True(isError);
+        Assert.Contains("scope must be one of: user, agent, session.", text);
+        Assert.Contains(ScopeGuide.Scope, text);
     }
 }
 

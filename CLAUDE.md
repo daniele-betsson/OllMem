@@ -54,8 +54,14 @@ Pass these on every call unless told otherwise:
     worked/failed, project constraints, gotchas)
   - `session` / current session id — short-lived working state; use sparingly
 
+Choose by who the fact is about: the person, whatever the project → `user`; the
+work (a project, a lesson, a dead end) → `agent`; only this conversation →
+`session`. If unsure, use `agent`.
+
 `scope` must be exactly `user`, `agent`, or `session` (case-insensitive); an
-empty `scopeId` falls back to `"default"`.
+empty `scopeId` falls back to `"default"`. `ollmem_recall` may leave both out
+(it then ranks `agent` memories first); every other tool that takes them
+requires them, and names whichever is missing.
 
 ### Reading the past
 

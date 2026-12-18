@@ -47,7 +47,7 @@ public sealed class HookCommand(
           --client    claude (default), cursor, copilot or gemini: which agent's hook protocol to speak.
           --owner     Owner identity (default: $OLLMEM_OWNER). Required.
           --project   Project label (default: the git repository name of the session's cwd).
-          --agent-id  Agent scopeId that session-end consolidates into
+          --agent-id  Agent scopeId that session-start names and session-end consolidates into
                       (default: claude-code, cursor, copilot-cli or gemini-cli, by client).
         """;
 
@@ -129,7 +129,8 @@ public sealed class HookCommand(
             switch (args[0])
             {
                 case SessionStart:
-                    await SessionStartAsync(client, owner, project, ct);
+                    await SessionStartAsync(
+                        client, owner, project, Option(args, "--agent-id") ?? client.DefaultAgentId(), ct);
                     break;
                 case PreToolUse:
                     await PreToolUseAsync(client, owner, project, hookInput, ct);
@@ -158,13 +159,17 @@ public sealed class HookCommand(
 
     // ---- session-start ------------------------------------------------------
 
-    private async Task SessionStartAsync(HookClient client, string owner, string? project, CancellationToken ct)
+    private async Task SessionStartAsync(
+        HookClient client, string owner, string? project, string agentId, CancellationToken ct)
     {
         var briefing = await engine.BriefingAsync(owner, project, ct: ct);
 
         var header =
             $"OllMem memory is attached. Use owner '{owner}' on every ollmem_* call" +
             (project is null ? "" : $" and project '{project}' for facts about this repository") +
+            $". Choose scope by who a memory is about: the person (preferences, environment) is scope 'user', scopeId " +
+            $"'{owner}'; the work (project facts, decisions, lessons, dead ends) is scope 'agent', scopeId '{agentId}'; " +
+            "if unsure, use agent. Ids your own instructions give win" +
             ". When you give up on an approach, record it with ollmem_log_abandoned so it is not retried; " +
             "record how substantial work ended with ollmem_record_outcome.\n\n";
 

@@ -45,6 +45,8 @@ public sealed class HookCommandTests : IDisposable
         var context = specific.GetProperty("additionalContext").GetString()!;
         Assert.Contains("owner 'owner1'", context);
         Assert.Contains("project 'ollmem'", context);
+        Assert.Contains("is scope 'user', scopeId 'owner1'", context);
+        Assert.Contains("is scope 'agent', scopeId 'claude-code'", context);
         Assert.Contains("onnxruntime on alpine: SIGILL on musl Instead: debian-slim", context);
         Assert.True(context.Length <= HookCommand.MaxContextChars + 100);
     }

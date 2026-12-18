@@ -25,6 +25,20 @@ person go in a `user` notebook, facts an agent learns about its job go in an
 `agent` notebook, and throwaway facts for one conversation go in a `session`
 notebook.
 
+To choose, ask who the fact is about:
+
+| The fact is about… | `scope` | `scopeId` | Example |
+|--------------------|---------|-----------|---------|
+| the person, whatever the project | `user` | the owner id | "prefers bun over npm" |
+| the work: a project, a lesson, a dead end | `agent` | the agent's id, e.g. `claude-code` | "the API tests need Docker running" |
+| only this conversation | `session` | the session id | "halfway through renaming X" |
+
+Agents are told this by the MCP server, the tool descriptions and the
+session-start hook; when unsure they use `agent`. The `ollmem_recall` tool also
+works without `scope` and `scopeId`: it searches every scope anyway, and then
+ranks `agent` memories first. Tools that write need both, and a call that leaves
+a required argument out is told which one and how to choose it.
+
 ## Save a fact yourself (`/v1/remember`)
 
 When you already know exactly what to save:
@@ -525,7 +539,7 @@ With `--project` the files are `./.claude/settings.json`,
 
 | Hook | What it does |
 |------|--------------|
-| session start → `ollmem-mcp hook session-start` | Injects the briefing (and the owner and project to use) into the session's context |
+| session start → `ollmem-mcp hook session-start` | Injects the briefing (and the owner, project, scopes and scopeIds to use) into the session's context |
 | before a shell or file-writing tool call → `ollmem-mcp hook pre-tool-use` | A strong match against a dead end **denies** the call and tells the agent what failed and what worked instead. In Claude Code a weaker match adds a warning to the context and leaves the decision alone; the other agents have no field for that, so a weak match stays quiet there. It never approves a call, so your permission prompts still apply |
 | session end → `ollmem-mcp hook session-end` | Reads what you said in the session transcript, extracts facts into a session scope named after the session id, then consolidates them into the agent's scope |
 
@@ -544,7 +558,7 @@ Details:
   `install-hooks` points them at `$OLLMEM_LAUNCHER` (the installer's
   `ollmem-mcp` launcher sets it), else `ollmem-mcp` on your `PATH`, or
   `--command <path>`. `--agent-id <id>` on a hook command changes the agent
-  scope session-end consolidates into.
+  scope session-start names and session-end consolidates into.
 - The project is the git repository name of the session's working directory
   (a worktree counts as its main repository); `--project <name>` on a hook
   command overrides it. Outside a repository there is none.
