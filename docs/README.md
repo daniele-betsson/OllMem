@@ -26,6 +26,7 @@ Technical guides for developers:
 | I want to… | Read this |
 |------------|-----------|
 | Run the HTTP API | [Getting started](user-guide/getting-started.md) |
+| Add or remove the HTTP API after installing | [Getting started → HTTP API](user-guide/getting-started.md#adding-or-removing-the-http-api) |
 | Give Claude Desktop (or any MCP client) a memory | [Using OllMem → MCP server](user-guide/usage.md#give-your-ai-assistant-a-memory-mcp) |
 | Keep memories after a restart | [Configuration → Persistence](user-guide/configuration.md#keeping-memories-forever-persistence) |
 | Share one memory across all my machines | [Configuration → Git storage](user-guide/configuration.md#git-storage--one-memory-on-all-your-machines) |

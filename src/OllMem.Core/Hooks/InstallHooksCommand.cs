@@ -24,7 +24,12 @@ namespace OllMem.Core.Hooks;
 /// kept but its whitespace is normalised to two-space indentation, and any
 /// comments are dropped (all four agents' files are plain JSON).
 /// </remarks>
-public sealed partial class InstallHooksCommand(TextWriter output, string homeDirectory, string workingDirectory, TimeProvider? clock = null)
+/// <param name="windows">
+/// Whether the agents run the hooks on Windows (default: this OS). There a path is
+/// double-quoted, which bash, cmd and PowerShell (after <c>&amp;</c>) all read, and
+/// Copilot also gets the <c>powershell</c> command it runs on Windows.
+/// </param>
+public sealed partial class InstallHooksCommand(TextWriter output, string homeDirectory, string workingDirectory, TimeProvider? clock = null, bool? windows = null)
 {
     public const string Usage = """
         Usage: ollmem-mcp install-hooks [--client <name>] [--owner <owner>] [--project] [--dry-run] [--command <path>] [--settings <file>]
@@ -55,7 +60,8 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
         string CommandKey,     // "command", or "bash" for Copilot
         string TimeoutKey,     // "timeout", or "timeoutSec" for Copilot
         bool Milliseconds,     // Gemini's timeouts
-        bool Versioned);       // a top-level "version": 1
+        bool Versioned,        // a top-level "version": 1
+        bool Windows = false); // hooks run on Windows
 
     // Session-end hooks get the most room: extraction and consolidation go
     // through a local model. (Claude Code gives a SessionEnd hook 1.5 s unless
@@ -151,7 +157,7 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
             return 2;
         }
 
-        var layout = LayoutFor(client);
+        var layout = LayoutFor(client) with { Windows = windows ?? OperatingSystem.IsWindows() };
         var launcher = HookCommand.Option(args, "--command")
                        ?? Environment.GetEnvironmentVariable("OLLMEM_LAUNCHER")
                        ?? "ollmem-mcp";
@@ -415,13 +421,16 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
 
     private static JsonObject Handler(Entry entry, string owner, string launcher, Layout layout)
     {
-        var command = Command(entry.Subcommand, owner, launcher, layout.Client);
+        var command = Command(entry.Subcommand, owner, launcher, layout.Client, layout.Windows);
 
         var handler = new JsonObject();
         if (layout.Client == HookClient.Gemini)
             handler["name"] = $"ollmem-{entry.Subcommand}";
         handler["type"] = "command";
         handler[layout.CommandKey] = command;
+        // Copilot runs "bash" on macOS and Linux and "powershell" on Windows.
+        if (layout.Client == HookClient.Copilot && layout.Windows)
+            handler["powershell"] = PowerShellCommand(entry.Subcommand, owner, launcher);
         if (!layout.Grouped && entry.Matcher is not null)
             handler["matcher"] = entry.Matcher;
         handler[layout.TimeoutKey] = layout.Milliseconds ? entry.TimeoutSeconds * 1000 : entry.TimeoutSeconds;
@@ -431,13 +440,13 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
     }
 
     /// <summary>The shell command a hook entry runs.</summary>
-    internal static string Command(string subcommand, string owner, string launcher, HookClient client)
+    internal static string Command(string subcommand, string owner, string launcher, HookClient client, bool windows = false)
     {
         // Claude Code's command carries no --client, so installs made before
         // other agents were supported are still "already installed".
-        var command = $"{Quote(launcher)} hook {subcommand}" +
+        var command = $"{Quote(launcher, windows)} hook {subcommand}" +
                       (client == HookClient.Claude ? "" : $" --client {client.Name()}") +
-                      $" --owner {Quote(owner)}";
+                      $" --owner {Quote(owner, windows)}";
 
         // Copilot denies a tool call whose preToolUse hook exits non-zero, so
         // a launcher that cannot start must not stop the agent.
@@ -445,6 +454,19 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
             command += " || true";
         return command;
     }
+
+    /// <summary>Copilot's Windows command: PowerShell runs a quoted path only after <c>&amp;</c>.</summary>
+    internal static string PowerShellCommand(string subcommand, string owner, string launcher)
+    {
+        var command = $"& {PowerShellQuote(launcher)} hook {subcommand} --client {HookClient.Copilot.Name()} --owner {PowerShellQuote(owner)}";
+
+        // As with bash's "|| true": a launcher that cannot start must not stop the agent.
+        if (subcommand == HookCommand.PreToolUse)
+            command += "; exit 0";
+        return command;
+    }
+
+    private static string PowerShellQuote(string word) => "'" + word.Replace("'", "''") + "'";
 
     private static string Description(string subcommand) => subcommand switch
     {
@@ -467,7 +489,13 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
     [GeneratedRegex(@"^[A-Za-z0-9_./@:=+,%-]+$")]
     private static partial Regex ShellSafe();
 
-    /// <summary>Single-quote a shell word unless it is plainly safe.</summary>
-    internal static string Quote(string word) =>
-        word.Length > 0 && ShellSafe().IsMatch(word) ? word : "'" + word.Replace("'", "'\\''") + "'";
+    /// <summary>
+    /// Quote a shell word unless it is plainly safe: single quotes for a POSIX shell,
+    /// double quotes on Windows, where agents may run hooks through cmd, which has no
+    /// single quotes (bash keeps a backslash before a letter inside double quotes).
+    /// </summary>
+    internal static string Quote(string word, bool windows = false) =>
+        word.Length > 0 && ShellSafe().IsMatch(word) ? word
+        : windows ? "\"" + word.Replace("\"", "") + "\""
+        : "'" + word.Replace("'", "'\\''") + "'";
 }

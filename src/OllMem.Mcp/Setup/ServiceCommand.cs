@@ -29,14 +29,6 @@ internal sealed class ServiceCommand
           -h, --help      Show this help
         """;
 
-    private const string WindowsTask = "OllMem API";
-
-    private static string Plist => Path.Combine(SetupPaths.Home, "Library", "LaunchAgents", "com.ollmem.api.plist");
-
-    private static string Unit =>
-        Path.Combine(Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } x ? x : Path.Combine(SetupPaths.Home, ".config"),
-            "systemd", "user", "ollmem-api.service");
-
     private SetupConsole _ui = null!;
     private string _prefix = "";
     private string _launcher = "";
@@ -71,8 +63,8 @@ internal sealed class ServiceCommand
 
         _ui = new SetupConsole(yes || Console.IsInputRedirected);
         _prefix = Path.GetFullPath(SetupPaths.ExpandTilde(prefix ?? SetupPaths.DefaultPrefix));
-        _launcher = Path.Combine(_prefix, "bin", OperatingSystem.IsWindows() ? "ollmem-api.cmd" : "ollmem-api");
-        _log = Path.Combine(_prefix, "logs", "api.log");
+        _launcher = ApiLauncher(_prefix);
+        _log = ApiService.LogFile(_prefix);
         var envFile = Path.Combine(_prefix, OllMemEnvFile.FileName);
         if (File.Exists(envFile))
         {
@@ -99,73 +91,21 @@ internal sealed class ServiceCommand
         }
     }
 
+    /// <summary>An installation's API launcher.</summary>
+    public static string ApiLauncher(string prefix) =>
+        Path.Combine(prefix, "bin", OperatingSystem.IsWindows() ? "ollmem-api.cmd" : "ollmem-api");
+
     // ---------------------------------------------------------------- commands
 
     private async Task InstallAsync()
     {
         RequireInstall();
-        Directory.CreateDirectory(Path.GetDirectoryName(_log)!);
-        StopStrayApi();
+        await StopStrayApiAsync();
 
-        if (OperatingSystem.IsWindows())
-        {
-            var state = await new ApiService(_ui).InstallAsync(_prefix, _launcher);
-            if (state.StartsWith("not installed", StringComparison.Ordinal))
-                throw _ui.Die("could not register the scheduled task");
-            _ui.Info($"scheduled task '{WindowsTask}' installed (starts at every logon)");
-        }
-        else if (OperatingSystem.IsMacOS())
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Plist)!);
-            await File.WriteAllTextAsync(Plist, $"""
-                <?xml version="1.0" encoding="UTF-8"?>
-                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-                <plist version="1.0">
-                <dict>
-                  <key>Label</key><string>com.ollmem.api</string>
-                  <key>ProgramArguments</key><array><string>{_launcher}</string></array>
-                  <key>RunAtLoad</key><true/>
-                  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-                  <key>StandardOutPath</key><string>{_log}</string>
-                  <key>StandardErrorPath</key><string>{_log}</string>
-                </dict>
-                </plist>
-
-                """);
-            await SetupConsole.RunAsync("launchctl", ["unload", Plist]);
-            if ((await SetupConsole.RunAsync("launchctl", ["load", "-w", Plist])).Code != 0)
-                throw _ui.Die($"could not load the launch agent — try: launchctl load -w {Plist}");
-            _ui.Info("launchd agent com.ollmem.api installed (starts at every login)");
-        }
-        else if (SetupConsole.OnPath("systemctl"))
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(Unit)!);
-            await File.WriteAllTextAsync(Unit, $"""
-                [Unit]
-                Description=OllMem memory HTTP API
-                After=network-online.target
-
-                [Service]
-                ExecStart={_launcher}
-                Restart=on-failure
-                RestartSec=5
-                StandardOutput=append:{_log}
-                StandardError=append:{_log}
-
-                [Install]
-                WantedBy=default.target
-
-                """);
-            await SetupConsole.RunAsync("systemctl", ["--user", "daemon-reload"]);
-            if ((await SetupConsole.RunAsync("systemctl", ["--user", "enable", "--now", "ollmem-api"])).Code != 0)
-                throw _ui.Die("could not enable the service — try: systemctl --user enable --now ollmem-api");
-            _ui.Info("systemd user service ollmem-api installed (starts at every login)");
-            _ui.Note($"to keep it running while logged out: loginctl enable-linger {Environment.UserName}");
-        }
-        else
-        {
-            throw _ui.Die($"no supported service manager found (launchd/systemd) — start the API with: {_launcher}");
-        }
+        var (ok, summary) = await new ApiService(_ui).InstallAsync(_prefix, _launcher);
+        if (!ok)
+            throw _ui.Die(summary);
+        _ui.Info($"login service installed: {summary}");
 
         if (await WaitHealthyAsync(_port))
         {
@@ -181,8 +121,12 @@ internal sealed class ServiceCommand
 
     private async Task UninstallAsync()
     {
-        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() || SetupConsole.OnPath("systemctl"))
-            await new ApiService(_ui).RemoveAsync();
+        if (!await new ApiService(_ui).RemoveAsync(_prefix, _launcher, _port))
+        {
+            _ui.Info($"no login service runs the installation at {_prefix} — nothing to remove");
+            return;
+        }
+
         _ui.Info("login service removed — the API no longer starts automatically");
         _ui.Note("your installation, configuration and memories are untouched");
         _ui.Note($"start the API manually any time with: {_launcher}");
@@ -190,15 +134,20 @@ internal sealed class ServiceCommand
 
     private async Task StatusAsync()
     {
-        _ui.Info(await LoadedAsync() ? "login service: installed" : "login service: not installed");
+        var loaded = await ApiService.LoadedAsync();
+        var ours = await ApiService.RunsThisInstallAsync(_prefix, _launcher);
+        _ui.Info(loaded && ours ? "login service: installed"
+            : ours ? "login service: defined but not loaded"
+            : loaded ? "login service: installed for another OllMem installation"
+            : "login service: not installed");
         if (await HealthyAsync(_port))
         {
             _ui.Note($"API answers on http://localhost:{_port}/health ✓");
             _ui.Note($"graph dashboard: http://localhost:{_port}/graph");
         }
-        else if (Process.GetProcessesByName("ollmem-api").Length > 0)
+        else if (await ApiService.ListenerAsync(_port) is { } pid)
         {
-            _ui.Warn($"an ollmem-api process is running but /health does not answer — check {_log}");
+            _ui.Warn($"process {pid} holds port {_port} but /health does not answer — check {_log}");
         }
         else
         {
@@ -209,10 +158,10 @@ internal sealed class ServiceCommand
     private async Task RestartAsync()
     {
         RequireInstall();
-        if (!await LoadedAsync())
-            throw _ui.Die("no login service installed — run: ollmem-mcp service install");
-        StopStrayApi();
-        await RestartServiceAsync();
+        if (!await ApiService.LoadedAsync() || !await ApiService.RunsThisInstallAsync(_prefix, _launcher))
+            throw _ui.Die($"no login service runs the installation at {_prefix} — run: ollmem-mcp service install");
+        await StopStrayApiAsync();
+        await ApiService.RestartAsync(_port);
         if (await WaitHealthyAsync(_port))
             _ui.Info($"restarted — API answers on http://localhost:{_port}/health ✓");
         else
@@ -255,94 +204,57 @@ internal sealed class ServiceCommand
     }
 
     /// <summary>
-    /// A manually started API (a stray terminal) holds the port and the service can't
-    /// bind it. Offer to stop it, but never the service's own process.
+    /// A manually started API (a stray terminal) holds this installation's port and
+    /// the service can't bind it. Offer to stop that one process: never the service's
+    /// own, nor anything that isn't an OllMem API, nor an API on another port.
     /// </summary>
-    private void StopStrayApi()
+    private async Task StopStrayApiAsync()
     {
-        var servicePid = ServicePid();
-        var strays = Process.GetProcessesByName("ollmem-api").Where(p => p.Id != servicePid).ToList();
-        if (strays.Count == 0)
+        if (await ApiService.ListenerAsync(_port) is not { } pid)
             return;
-        _ui.Warn($"an ollmem-api from this installation is running outside the service and holds port {_port}");
-        if (_ui.Confirm("Stop it so the service can take over?"))
+        if (pid == await ApiService.ServicePidAsync())
+            return;
+        if (OperatingSystem.IsWindows() && await ApiService.RunsThisInstallAsync(_prefix, _launcher))
+            return; // the task's API (Windows can't say which process the task started)
+        if (!ApiService.IsOllMemApi(pid))
         {
-            foreach (var p in strays)
-            {
-                try { p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            }
-
-            Thread.Sleep(1000);
+            _ui.Warn($"port {_port} is held by another program (process {pid}) — the API can't start until it is free");
+            return;
         }
-        else
+
+        _ui.Warn($"an OllMem API (process {pid}) is running outside the service and holds port {_port}");
+        if (!_ui.Confirm("Stop it so the service can take over?"))
         {
             _ui.Warn("the service will fail to bind the port until that process exits");
-        }
-    }
-
-    private static int? ServicePid()
-    {
-        if (OperatingSystem.IsLinux() && SetupConsole.OnPath("systemctl"))
-        {
-            var (code, output) = SetupConsole.RunAsync("systemctl", ["--user", "show", "-p", "MainPID", "--value", "ollmem-api"]).GetAwaiter().GetResult();
-            if (code == 0 && int.TryParse(output.Trim(), out var pid) && pid != 0)
-                return pid;
+            return;
         }
 
-        return null;
-    }
-
-    private static async Task<bool> LoadedAsync()
-    {
-        if (OperatingSystem.IsWindows())
-            return (await SetupConsole.RunAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-                $"if (Get-ScheduledTask -TaskName '{WindowsTask}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"])).Code == 0;
-        if (OperatingSystem.IsMacOS())
-            return (await SetupConsole.RunAsync("launchctl", ["list", "com.ollmem.api"])).Code == 0;
-        return SetupConsole.OnPath("systemctl") && (await SetupConsole.RunAsync("systemctl", ["--user", "is-enabled", "ollmem-api"])).Code == 0;
-    }
-
-    private static async Task RestartServiceAsync()
-    {
-        if (OperatingSystem.IsWindows())
+        try
         {
-            await SetupConsole.RunAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-                $"Stop-ScheduledTask -TaskName '{WindowsTask}'; Get-Process ollmem-api -ErrorAction SilentlyContinue | Stop-Process -Force; Start-ScheduledTask -TaskName '{WindowsTask}'"]);
+            using var p = Process.GetProcessById(pid);
+            p.Kill(entireProcessTree: true);
+            await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
         }
-        else if (OperatingSystem.IsMacOS())
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or TimeoutException)
         {
-            var uid = (await SetupConsole.RunAsync("id", ["-u"])).Output.Trim();
-            if ((await SetupConsole.RunAsync("launchctl", ["kickstart", "-k", $"gui/{uid}/com.ollmem.api"])).Code != 0)
-            {
-                await SetupConsole.RunAsync("launchctl", ["unload", Plist]);
-                await SetupConsole.RunAsync("launchctl", ["load", "-w", Plist]);
-            }
-        }
-        else
-        {
-            await SetupConsole.RunAsync("systemctl", ["--user", "restart", "ollmem-api"]);
         }
     }
 
     /// <summary>
-    /// After an update: restarts the login service when one runs this installation's
+    /// After an update: restarts the login service when it runs this installation's
     /// launcher (updating a second install must not restart the first one's API).
     /// </summary>
-    public static async Task<bool> RestartIfRunningAsync(SetupConsole ui, string prefix, string launcher)
+    public static async Task<bool> RestartIfRunningAsync(SetupConsole ui, string prefix, string launcher, string port)
     {
-        string? definition = OperatingSystem.IsWindows() ? Path.Combine(prefix, "bin", "start-ollmem-api.cmd")
-            : OperatingSystem.IsMacOS() ? Plist
-            : Unit;
-        var runsThisInstall = File.Exists(definition) && File.ReadAllText(definition).Contains(OperatingSystem.IsWindows() ? "ollmem-api" : launcher, StringComparison.Ordinal);
-        if (!runsThisInstall || !await LoadedAsync())
+        if (!await ApiService.RunsThisInstallAsync(prefix, launcher) || !await ApiService.LoadedAsync())
             return false;
-        if (OperatingSystem.IsLinux() && (await SetupConsole.RunAsync("systemctl", ["--user", "is-active", "ollmem-api"])).Code != 0)
+        if (OperatingSystem.IsLinux() && (await SetupConsole.RunAsync("systemctl", ["--user", "is-active", ApiService.SystemdName])).Code != 0)
             return false;
 
-        await RestartServiceAsync();
-        ui.Note(OperatingSystem.IsWindows() ? $"restarted the scheduled task '{WindowsTask}'"
-            : OperatingSystem.IsMacOS() ? "restarted the launchd service com.ollmem.api"
-            : "restarted the systemd user service ollmem-api");
+        await ApiService.RestartAsync(port);
+        ui.Note(OperatingSystem.IsWindows() ? $"restarted the scheduled task '{ApiService.WindowsTask}'"
+            : OperatingSystem.IsMacOS() ? $"restarted the launchd service {ApiService.LaunchdLabel}"
+            : $"restarted the systemd user service {ApiService.SystemdName}");
         return true;
     }
 

@@ -16,9 +16,12 @@ internal sealed class SetupOptions
         (unanswered ones take their default).
 
         Options:
-          --mode mcp|api|both        How to use OllMem (MCP server, HTTP API, or both)
+          --mode mcp|api|both        How to use OllMem (MCP server, HTTP API, or both);
+                                     mcp doesn't install the HTTP API, and offers to
+                                     remove it from an installation that has it
+                                     (with --yes: removes it without asking)
           --prefix PATH              Install directory            (default: ~/.ollmem)
-          --port N                   HTTP API port                (default: 5021)
+          --port N                   HTTP API port                (default: the existing one, else 5021)
           --require-signature        Require Ed25519-signed API requests
           --matching ollama|local|simple|custom
                                      How memories are understood: models on an Ollama
@@ -79,6 +82,9 @@ internal sealed class SetupOptions
           --hooks                    With --update: install hooks for every agent found
                                      without them (--hooks-clients, --hooks-owner apply)
 
+        Other:
+          --installations            List the installations on this machine (one per line)
+
         The API's login service on its own: ollmem-mcp service --help
         """;
 
@@ -118,6 +124,9 @@ internal sealed class SetupOptions
     public bool Uninstall { get; private set; }
     public bool Purge { get; private set; }
     public bool Help { get; private set; }
+
+    /// <summary>List the installations the tools serve, one per line (for the installers' --uninstall).</summary>
+    public bool Installations { get; private set; }
 
     // update (update.sh)
     public bool Update { get; private set; }
@@ -185,6 +194,7 @@ internal sealed class SetupOptions
                     case "--models": o.Models = true; break;
                     case "--hooks": o.Hooks = true; break;
                     case "--no-pull": break; // update.sh pulls; nothing to do here
+                    case "--installations": o.Installations = true; break;
                     default: return (null, $"unknown option: {flag} (see --help)");
                 }
             }

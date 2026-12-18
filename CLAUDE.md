@@ -284,5 +284,10 @@ built — dogfood it. Relevant layout:
   including owner-link stores.
 - `tests/OllMem.Core.Tests/` — xUnit unit + API integration tests
   (`dotnet test`, no model or API key needed).
+- `tests/OllMem.Mcp.Tests/` — xUnit tests of the installer (`ollmem-mcp setup`
+  and `service`, `src/OllMem.Mcp/Setup/`). To try the installer for real, run it
+  with `HOME` set to a scratch folder and `OLLMEM_SERVICE_SUFFIX` set (e.g.
+  `-test`), so its login service gets a name of its own and never touches a
+  real one.
 
 See [README.md](README.md) and `docs/` for the full user and developer guides.

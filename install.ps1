@@ -15,7 +15,11 @@
 
     .\install.ps1
     .\install.ps1 --yes --mode both --matching simple --persistence sqlite
+    .\install.ps1 --update             update an installation to this checkout
+    .\install.ps1 --update --add api   also add the HTTP API
     .\install.ps1 --uninstall
+
+  The HTTP API (OllMem.Api) is installed only when you choose it.
 
   Re-running is safe: it updates the tools to this checkout, keeps the master
   key, and backs up every file it changes.
@@ -31,11 +35,34 @@ $mcp = Join-Path $toolsDir 'ollmem-mcp.exe'
 function Write-Info($text) { Write-Host '==> ' -ForegroundColor Green -NoNewline; Write-Host $text }
 function Write-Note($text) { Write-Host "    $text" -ForegroundColor DarkGray }
 
-# Uninstall: setup removes the installation, then the tools go.
+function Test-Sdk { (Get-Command dotnet -ErrorAction SilentlyContinue) -and ((dotnet --list-sdks) -match '^10\.') }
+
+# --help: every option is setup's. Show them without installing anything: from this
+# checkout when the .NET 10 SDK is here, else from an installed ollmem-mcp.
+if ($args -contains '--help' -or $args -contains '-h') {
+    Write-Host "Usage: .\install.ps1 [options]   (.\install.ps1 --uninstall removes an installation)`n"
+    if (Test-Sdk) {
+        dotnet run --project (Join-Path $repo 'src\OllMem.Mcp') --no-launch-profile -v q -- setup --help
+        exit $LASTEXITCODE
+    }
+    if (Test-Path $mcp) { & $mcp setup --help; exit $LASTEXITCODE }
+    Write-Host "The options are those of 'ollmem-mcp setup', which needs the .NET 10 SDK:"
+    Write-Host 'winget install Microsoft.DotNet.SDK.10 - then run .\install.ps1 --help again.'
+    exit 0
+}
+
+# Uninstall: setup removes the installation, then the tools go - but only with the
+# last installation that uses them (they are shared).
 if ($args -contains '--uninstall') {
     if (-not (Test-Path $mcp)) { throw 'ollmem-mcp is not installed - nothing to uninstall' }
     & $mcp setup @args
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $remaining = @(& $mcp setup --installations)
+    if ($LASTEXITCODE -ne 0) { throw 'could not list the remaining installations; the tools were kept' }
+    if ($remaining.Count -gt 0) {
+        Write-Note "kept the OllMem tools - still used by: $($remaining -join ', ')"
+        exit 0
+    }
     foreach ($tool in 'OllMem.Api', 'OllMem.Mcp') {
         dotnet tool uninstall -g $tool *> $null
         if ($LASTEXITCODE -eq 0) { Write-Note "removed the $tool tool" }
@@ -46,8 +73,7 @@ if ($args -contains '--uninstall') {
 Write-Host ''
 Write-Host 'OllMem installer' -ForegroundColor White
 Write-Info 'Checking dependencies'
-$sdk = (Get-Command dotnet -ErrorAction SilentlyContinue) -and ((dotnet --list-sdks) -match '^10\.')
-if (-not $sdk) {
+if (-not (Test-Sdk)) {
     throw 'OllMem needs the .NET 10 SDK: winget install Microsoft.DotNet.SDK.10 (or https://dotnet.microsoft.com/download)'
 }
 Write-Note '.NET 10 SDK found'
@@ -66,7 +92,8 @@ try {
     $installed = dotnet tool list -g
     foreach ($tool in 'OllMem.Mcp', 'OllMem.Api') {
         $present = $installed -match "^$([regex]::Escape($tool.ToLowerInvariant())) "
-        # The API tool only when it is there already; setup installs it when you choose the API.
+        # The API tool is updated when it is there; setup installs it (from $feed)
+        # only when you choose the API.
         if ($tool -eq 'OllMem.Api' -and -not $present) { continue }
         $action = if ($present) { 'update' } else { 'install' }
         dotnet tool $action -g $tool --add-source $feed --version $version | Out-Null

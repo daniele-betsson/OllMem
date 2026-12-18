@@ -17,6 +17,17 @@ There are two programs you can run, and each reads settings its own way:
 
 The tables below always show both names.
 
+**After a guided install**, the settings for both programs are in one file,
+`~/.ollmem/ollmem.env` (or `ollmem.env` in the folder you chose). Both read it
+when they start, however you start them, `dotnet run` included. A variable
+that is already set in the environment wins over the file. Restart the program
+after editing it (`ollmem-mcp service restart` for the API's login service).
+
+| Variable | Default | What it does |
+|----------|---------|--------------|
+| `OLLMEM_ENV_FILE` | `$OLLMEM_HOME/ollmem.env` | The settings file to read. The installer's launchers set it to their own installation's |
+| `OLLMEM_HOME` | `~/.ollmem` | The folder to look for `ollmem.env` in when `OLLMEM_ENV_FILE` isn't set |
+
 ---
 
 ## The master key (encryption)

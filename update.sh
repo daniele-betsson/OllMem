@@ -12,7 +12,8 @@
 # It rebuilds the tools (OllMem.Mcp, OllMem.Api) from this checkout, then runs
 # `ollmem-mcp setup --update`, which can also add a component that wasn't part
 # of the original install. The graph dashboard is served by the HTTP API, so an
-# MCP-only installation is offered the API automatically (or force it: --add api).
+# MCP-only installation is asked whether to add it (default: no; --add api adds it
+# without asking).
 #
 # Usage:
 #   ./update.sh                  interactive update (run from the repo root)
@@ -156,7 +157,7 @@ for candidate in dotnet "$HOME/.dotnet/dotnet"; do
   fi
 done
 [ -n "$DOTNET" ] || die ".NET 10 SDK not found — ./install.sh can install it for you"
-case "$DOTNET" in "$HOME/.dotnet/"*) export DOTNET_ROOT="$HOME/.dotnet" ;; esac
+case "$DOTNET" in "$HOME/.dotnet/"*) export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH" ;; esac
 
 # ---------------------------------------------------------------------------
 # Rebuild the tools (or take them from $OLLMEM_TOOL_SOURCE at $OLLMEM_TOOL_VERSION)
@@ -183,12 +184,14 @@ fi
 
 tool_install() { # PACKAGE — install, or update to this build
   local action=install
-  "$DOTNET" tool list -g | grep -qi "^$1 " && action=update
+  # Not grep -q: under pipefail its early exit can SIGPIPE dotnet.
+  "$DOTNET" tool list -g | grep -i "^$1 " >/dev/null && action=update
   "$DOTNET" tool "$action" -g "$1" --add-source "$FEED" ${VERSION:+--version "$VERSION"} >/dev/null
 }
 
 tool_install OllMem.Mcp || die "could not update the OllMem.Mcp tool"
 note "MCP server rebuilt"
+# Only when it is there: setup installs it (from $FEED) when the API is added.
 if [ -x "$TOOLS_DIR/ollmem-api" ]; then
   tool_install OllMem.Api || die "could not update the OllMem.Api tool"
   note "HTTP API rebuilt"

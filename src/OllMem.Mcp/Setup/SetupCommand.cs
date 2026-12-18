@@ -41,6 +41,14 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
             return 0;
         }
 
+        if (options.Installations)
+        {
+            // For the installers' --uninstall: the tools stay while an installation uses them.
+            foreach (var prefix in SetupPaths.Installations())
+                Console.WriteLine(prefix);
+            return 0;
+        }
+
         _opt = options;
         _ui = new SetupConsole(options.Yes);
         try
@@ -92,9 +100,9 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
             "both" => 3,
             null => ui.Choose("How do you want to use OllMem?",
             [
-                "MCP server  — plug OllMem into Claude Desktop, Claude Code, Copilot, Cursor, Gemini…",
-                "HTTP API    — a local REST server your own apps call",
-                "Both",
+                "MCP server only — plug OllMem into Claude Desktop, Claude Code, Copilot, Cursor, Gemini… (the HTTP API is not installed)",
+                "HTTP API only   — a local web server: REST for your own apps, the /graph dashboard and the /admin panel",
+                "Both            — the MCP server, and the HTTP API installed with it (about 1 GB more disk space)",
             ]),
             _ => throw ui.Die("--mode must be mcp, api or both"),
         };
@@ -102,6 +110,26 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         var installApi = mode is 2 or 3;
 
         var prefix = Path.GetFullPath(SetupPaths.ExpandTilde(opt.Prefix ?? ui.Ask("Install directory", SetupPaths.DefaultPrefix)));
+
+        // Known before any more questions: a chosen API that can't be had would
+        // otherwise only show at the end.
+        if (installApi && !CanGetApiTool())
+        {
+            ExplainMissingApiTool();
+            if (!installMcp || ui.NonInteractive || !ui.Confirm("Continue with the MCP server only?"))
+                throw ui.Die("the HTTP API can't be installed from here");
+            installApi = false;
+        }
+
+        // "MCP server only" on an installation that has the API: take it out, or keep it.
+        var removeApi = false;
+        if (!installApi && HasApi(prefix))
+        {
+            ui.Note("This installation has the HTTP API (its dashboard, admin panel and REST API).");
+            removeApi = ui.Confirm("Remove the HTTP API from it? (your memories stay)");
+            installApi = !removeApi;
+        }
+
         Directory.CreateDirectory(prefix);
         var envFile = Path.Combine(prefix, OllMemEnvFile.FileName);
 
@@ -124,7 +152,7 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         var requireSignature = opt.RequireSignature;
         if (installApi)
         {
-            apiPort = opt.Port ?? ui.Ask("Port for the HTTP API", "5021");
+            apiPort = opt.Port ?? ui.Ask("Port for the HTTP API", PortFrom(existing) ?? "5021");
             if (!int.TryParse(apiPort, out var p) || p < 1 || p > 65535 || !apiPort.All(char.IsAsciiDigit))
                 throw ui.Die($"not a port number: {apiPort}");
             if (!requireSignature && ui.Confirm("Require Ed25519-signed API requests (advanced — off means the API trusts local callers)?", false))
@@ -410,9 +438,13 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         var apiTool = "";
         if (installApi)
         {
-            apiTool = await EnsureApiToolAsync() ?? "";
+            apiTool = await EnsureApiToolAsync(ask: false) ?? "";
             if (apiTool.Length == 0)
                 installApi = false;
+        }
+        else if (removeApi)
+        {
+            await RemoveApiAsync(prefix, PortFrom(existing));
         }
 
         // ---- 6. Write configuration
@@ -567,7 +599,7 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         // ---- 10. Start on login (service) — HTTP API only
         var serviceState = "not installed";
         if (installApi && (opt.Service || (!ui.NonInteractive && ui.Confirm("Start the HTTP API automatically at login (background service)?", false))))
-            serviceState = await new ApiService(ui).InstallAsync(prefix, apiLauncher);
+            serviceState = (await new ApiService(ui).InstallAsync(prefix, apiLauncher)).Summary;
 
         // ---- 11. Deploy to Firebase (Cloud Run + Firebase Hosting) — optional
         var deploy = new FirebaseDeploy(ui);
@@ -714,6 +746,7 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
             ui.Line();
         }
 
+        SetupPaths.RecordInstallation(prefix);
         ui.Note("uninstall any time with: ollmem-mcp setup --uninstall");
         ui.Note("docs: docs/user-guide/getting-started.md · docs/user-guide/configuration.md");
         return 0;
@@ -737,25 +770,31 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         if (!ui.Confirm("Proceed?"))
             throw ui.Die("aborted");
 
-        // Services.
-        await new ApiService(ui).RemoveAsync();
+        // Everything below that lives outside the prefix (the login service, MCP
+        // client entries, agent hooks, ~/.local/bin links) is removed only when it
+        // runs this installation: another installation on this machine keeps its own.
+        var env = File.Exists(Path.Combine(prefix, OllMemEnvFile.FileName)) ? ReadEnv(Path.Combine(prefix, OllMemEnvFile.FileName)) : [];
+        await new ApiService(ui).RemoveAsync(prefix, ServiceCommand.ApiLauncher(prefix), PortFrom(env));
 
-        // ~/.local/bin symlinks (only ones that point into this prefix).
         foreach (var name in new[] { "ollmem-api", "ollmem-mcp" })
         {
-            var link = new FileInfo(Path.Combine(SetupPaths.Home, ".local", "bin", name));
-            if (link.LinkTarget is { } target && Path.GetFullPath(target).StartsWith(prefix + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                link.Delete();
+            var link = Path.Combine(SetupPaths.Home, ".local", "bin", name);
+            if (LinksInto(link, prefix))
+                File.Delete(link);
         }
 
-        // MCP client configs.
-        await new McpClients(ui).UnregisterAsync();
+        await new McpClients(ui).UnregisterAsync(prefix);
 
-        // Agent hooks (user-level files).
         foreach (var client in HookClientNames)
         {
             if (!HookInstalled(client))
                 continue;
+            if (!HookRunsInstallation(client, prefix))
+            {
+                ui.Note($"the {HookLabel(client)} hooks run another OllMem installation — left as they are");
+                continue;
+            }
+
             var code = await new InstallHooksCommand(new IndentedWriter(Console.Out), SetupPaths.Home, Environment.CurrentDirectory)
                 .RunAsync(["--client", client, "--remove"]);
             if (code != 0)
@@ -785,9 +824,23 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
             ui.Note("re-running setup will pick the key up again; --uninstall --purge deletes everything.");
         }
 
-        ui.Note("the tools themselves: dotnet tool uninstall -g OllMem.Mcp (and OllMem.Api)");
+        SetupPaths.ForgetInstallation(prefix);
+        if (SetupPaths.Installations() is { Count: > 0 } others)
+        {
+            ui.Note($"the OllMem tools stay: {string.Join(", ", others)} still uses them");
+        }
+        else
+        {
+            ui.Note("the tools themselves: dotnet tool uninstall -g OllMem.Mcp (and OllMem.Api)");
+        }
+
         return 0;
     }
+
+    /// <summary>Whether <paramref name="link"/> is a symlink into <paramref name="prefix"/> (a relative target counts from the link's folder).</summary>
+    private static bool LinksInto(string link, string prefix) =>
+        new FileInfo(link).LinkTarget is { } target
+        && SetupPaths.IsUnder(Path.GetFullPath(target, Path.GetDirectoryName(link)!), prefix);
 
     // ===================================================================== helpers
 
@@ -883,27 +936,33 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
     /// The HTTP API ships as its own tool (OllMem.Api). Finds it, or installs it at
     /// this tool's version. Null when the API can't be used.
     /// </summary>
-    private async Task<string?> EnsureApiToolAsync()
+    /// <param name="ask">Whether to ask before installing: not when the API was just chosen.</param>
+    private async Task<string?> EnsureApiToolAsync(bool ask)
     {
         var ui = _ui;
         if (SetupPaths.Tool("ollmem-api") is { } found)
             return found;
 
         ui.Line();
-        ui.Note("The HTTP API is a separate tool: OllMem.Api.");
-        ui.Note("It is a small local web server that serves the /graph dashboard, the /admin panel and");
-        ui.Note("a REST API for your own apps; AI tools don't need it, they use the MCP server.");
-        if (!ui.Confirm("Install it now (dotnet tool install -g OllMem.Api)?"))
+        if (!CanGetApiTool())
         {
-            ui.Warn("skipping the HTTP API — install it with: dotnet tool install -g OllMem.Api, then re-run setup");
+            ExplainMissingApiTool();
             return null;
         }
 
+        if (ask)
+        {
+            ui.Note("The HTTP API is a separate tool now: OllMem.Api.");
+            if (!ui.Confirm("Install it (dotnet tool install -g OllMem.Api)?"))
+            {
+                ui.Warn("skipping the HTTP API tool");
+                return null;
+            }
+        }
+
+        ui.Info("Installing the HTTP API (OllMem.Api)");
         // The same version as this tool, so the API reads the same store and config.
-        var version = typeof(SetupCommand).Assembly
-            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
-            .FirstOrDefault()?.InformationalVersion.Split('+')[0];
+        var version = ToolVersion() is { Length: > 0 } v ? v : null;
         List<string> install = ["tool", "install", "-g", "OllMem.Api"];
         if (version is not null)
             install.AddRange(["--version", version]);
@@ -917,6 +976,58 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         ui.Warn("installing OllMem.Api failed — see the output above; skipping the HTTP API");
         return null;
     }
+
+    /// <summary>
+    /// Whether the API tool is there or can be installed. One built from a checkout
+    /// exists only in that installer run's package folder (--add-source): afterwards
+    /// no package source has its version.
+    /// </summary>
+    private bool CanGetApiTool() =>
+        SetupPaths.Tool("ollmem-api") is not null || _opt.AddSource is not null || !IsCheckoutBuild(ToolVersion());
+
+    private void ExplainMissingApiTool()
+    {
+        _ui.Warn("the HTTP API isn't installed, and this ollmem-mcp was built from an OllMem checkout, so the API has to be too");
+        _ui.Note("add it from the checkout with: ./update.sh --add api (on Windows: .\\install.ps1 --update --add api)");
+    }
+
+    /// <summary>Whether an installation has the HTTP API (its launcher).</summary>
+    private static bool HasApi(string prefix) => File.Exists(ServiceCommand.ApiLauncher(prefix));
+
+    /// <summary>
+    /// Takes the HTTP API out of one installation: its login service, launcher and
+    /// link. The tool is shared, so it goes only when no other installation has the API.
+    /// </summary>
+    private async Task RemoveApiAsync(string prefix, string? port)
+    {
+        _ui.Info("Removing the HTTP API");
+        var launcher = ServiceCommand.ApiLauncher(prefix);
+        await new ApiService(_ui).RemoveAsync(prefix, launcher, port);
+        var link = Path.Combine(SetupPaths.Home, ".local", "bin", "ollmem-api");
+        if (LinksInto(link, prefix))
+            File.Delete(link);
+        File.Delete(launcher);
+        var oldBuild = Path.Combine(prefix, "app", "api");
+        if (Directory.Exists(oldBuild))
+            Directory.Delete(oldBuild, recursive: true);
+
+        if (SetupPaths.Installations().FirstOrDefault(HasApi) is { } other)
+        {
+            _ui.Note($"the ollmem-api tool stays: {other} still uses it");
+        }
+        else if (SetupPaths.Tool("ollmem-api") is not null)
+        {
+            var (code, output) = await SetupConsole.RunAsync("dotnet", ["tool", "uninstall", "-g", "OllMem.Api"]);
+            if (code == 0)
+                _ui.Note("removed the OllMem.Api tool");
+            else
+                _ui.Warn($"could not remove the OllMem.Api tool (dotnet tool uninstall -g OllMem.Api): {output.Trim()}");
+        }
+    }
+
+    /// <summary>Whether a tool version is the installers' own build of a checkout (0.0.0-local.&lt;time&gt;).</summary>
+    internal static bool IsCheckoutBuild(string? version) =>
+        version is not null && version.StartsWith("0.0.0-local.", StringComparison.Ordinal);
 
     /// <summary>
     /// A launcher in bin/ that starts a tool with this installation's ollmem.env: a
@@ -1108,11 +1219,62 @@ internal sealed partial class SetupCommand(Func<string[], Task<int>> modelsComma
         _ => Path.Combine(SetupPaths.Home, ".gemini", "settings.json"),
     };
 
-    private static bool HookInstalled(string client) =>
-        File.Exists(HookFile(client)) && HookCommandPattern().IsMatch(File.ReadAllText(HookFile(client)));
+    /// <summary>Whether an agent's OllMem hooks start the installation at <paramref name="prefix"/>.</summary>
+    private static bool HookRunsInstallation(string client, string prefix) =>
+        HookLaunchers(File.ReadAllText(HookFile(client))).Any(l => SetupPaths.RunsInstallation(l, null, prefix));
 
-    [GeneratedRegex("ollmem[^\"]*hook +session-start")]
-    private static partial Regex HookCommandPattern();
+    /// <summary>The launchers the session-start hooks in a hook file run (unquoted).</summary>
+    internal static IEnumerable<string> HookLaunchers(string hookFileJson) =>
+        SessionStartCommands(hookFileJson).Select(c => HookLauncher().Match(c).Groups["p"].Value.Replace("'\\''", "'"));
+
+    /// <summary>Every command in a hook file (any agent's layout) that runs <c>… hook session-start</c>.</summary>
+    internal static IEnumerable<string> SessionStartCommands(string hookFileJson)
+    {
+        System.Text.Json.Nodes.JsonNode? root;
+        try
+        {
+            root = System.Text.Json.Nodes.JsonNode.Parse(hookFileJson, documentOptions: new System.Text.Json.JsonDocumentOptions
+            {
+                CommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+                AllowTrailingCommas = true,
+            });
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            yield break;
+        }
+
+        var pending = new Stack<System.Text.Json.Nodes.JsonNode?>([root]);
+        while (pending.Count > 0)
+        {
+            switch (pending.Pop())
+            {
+                case System.Text.Json.Nodes.JsonObject o:
+                    foreach (var (_, v) in o)
+                        pending.Push(v);
+                    break;
+                case System.Text.Json.Nodes.JsonArray a:
+                    foreach (var v in a)
+                        pending.Push(v);
+                    break;
+                case System.Text.Json.Nodes.JsonValue v when v.GetValueKind() == System.Text.Json.JsonValueKind.String
+                                                            && HookLauncher().IsMatch(v.GetValue<string>()):
+                    yield return v.GetValue<string>();
+                    break;
+            }
+        }
+    }
+
+    [GeneratedRegex("""^(?:&\s*)?(?:'(?<p>(?:[^']|'\\'')*)'|"(?<p>[^"]*)"|(?<p>\S+))\s+hook\s+session-start\b""")]
+    private static partial Regex HookLauncher();
+
+    /// <summary>
+    /// Whether an agent's hook file has OllMem's session-start hook. Read as JSON: on
+    /// Windows the launcher is double-quoted, which the file holds as \".
+    /// </summary>
+    private static bool HookInstalled(string client) =>
+        File.Exists(HookFile(client))
+        && HookLaunchers(File.ReadAllText(HookFile(client))).Any(l => l.Contains("ollmem", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Merges OllMem's hooks into an agent's hook file and records the owner in

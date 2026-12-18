@@ -31,7 +31,9 @@ internal sealed class FirebaseDeploy(SetupConsole ui)
                    "@OllMem__RequireSignature=true" +
                    "@OllMem__Ollama__Enabled=false";
 
-        var (deployCode, _) = await SetupConsole.RunAsync("gcloud",
+        // gcloud may ask (enable an API, create the Artifact Registry repository):
+        // interactively it gets the terminal; under --yes it takes its defaults.
+        List<string> deploy =
         [
             "run", "deploy", Service,
             "--source", source,
@@ -39,7 +41,11 @@ internal sealed class FirebaseDeploy(SetupConsole ui)
             "--region", region,
             "--allow-unauthenticated",
             "--set-env-vars", envs,
-        ], capture: false, timeoutSeconds: 3600);
+        ];
+        if (ui.NonInteractive)
+            deploy.Add("--quiet");
+        var (deployCode, _) = await SetupConsole.RunAsync("gcloud", deploy, capture: false, timeoutSeconds: 3600,
+            inheritInput: !ui.NonInteractive);
         if (deployCode != 0)
         {
             ui.Warn("Cloud Run deployment failed — fix the error above and re-run ollmem-mcp setup");
@@ -78,8 +84,11 @@ internal sealed class FirebaseDeploy(SetupConsole ui)
         await File.WriteAllTextAsync(Path.Combine(deployDir, "public", "index.html"),
             "<!doctype html><title>OllMem</title><p>OllMem memory API. Try <a href=\"/health\">/health</a>.</p>\n");
 
-        var (hostingCode, _) = await SetupConsole.RunAsync("firebase", ["deploy", "--only", "hosting", "--project", firebaseProject],
-            capture: false, timeoutSeconds: 1800, workingDirectory: deployDir);
+        List<string> hosting = ["deploy", "--only", "hosting", "--project", firebaseProject];
+        if (ui.NonInteractive)
+            hosting.Add("--non-interactive");
+        var (hostingCode, _) = await SetupConsole.RunAsync("firebase", hosting,
+            capture: false, timeoutSeconds: 1800, workingDirectory: deployDir, inheritInput: !ui.NonInteractive);
         if (hostingCode == 0)
         {
             HostingUrl = $"https://{firebaseProject}.web.app";

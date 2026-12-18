@@ -29,7 +29,8 @@
 #
 # Every option is `ollmem-mcp setup`'s. The tools are OllMem.Mcp (`ollmem-mcp`:
 # the MCP server, setup and the command line) and OllMem.Api (`ollmem-api`: the
-# HTTP API, installed when you choose it).
+# HTTP API, installed only when you choose it; add it later with
+# ./update.sh --add api).
 #
 # Re-running is safe: it updates the tools to this checkout, keeps the master
 # key, and backs up every file it changes.
@@ -83,17 +84,42 @@ REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 TOOLS_DIR="$HOME/.dotnet/tools"
 
 # ---------------------------------------------------------------------------
+# --help: every option is setup's. Show them without installing anything:
+# from this checkout when .NET is here, else from an installed ollmem-mcp.
+# ---------------------------------------------------------------------------
+
+if $HELP; then
+  printf '%s\n\n' "Usage: ./install.sh [options]   (./install.sh --uninstall removes an installation)"
+  for candidate in dotnet "$HOME/.dotnet/dotnet"; do
+    if { command -v "$candidate" >/dev/null 2>&1 || [ -x "$candidate" ]; } \
+       && "$candidate" --list-sdks 2>/dev/null | grep '^10\.' >/dev/null; then
+      exec "$candidate" run --project "$REPO_ROOT/src/OllMem.Mcp" --no-launch-profile -v q -- setup --help
+    fi
+  done
+  [ -x "$TOOLS_DIR/ollmem-mcp" ] && exec "$TOOLS_DIR/ollmem-mcp" setup --help
+  printf '%s\n' "The options are those of 'ollmem-mcp setup', which needs the .NET 10 SDK:"
+  printf '%s\n' "https://dotnet.microsoft.com/download — then run ./install.sh --help again."
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
 # Uninstall: setup removes the installation, then the tools go.
 # ---------------------------------------------------------------------------
 
 if $UNINSTALL; then
   [ -x "$TOOLS_DIR/ollmem-mcp" ] || die "ollmem-mcp is not installed — nothing to uninstall"
   "$TOOLS_DIR/ollmem-mcp" setup "$@" < "$TTY"
-  for tool in OllMem.Api OllMem.Mcp; do
-    if dotnet tool uninstall -g "$tool" >/dev/null 2>&1; then
-      note "removed the $tool tool"
-    fi
-  done
+  # The tools are shared: they go only with the last installation that uses them.
+  remaining=$("$TOOLS_DIR/ollmem-mcp" setup --installations) || die "could not list the remaining installations; the tools were kept"
+  if [ -n "$remaining" ]; then
+    note "kept the OllMem tools — still used by: $(printf '%s' "$remaining" | tr '\n' ' ')"
+  else
+    for tool in OllMem.Api OllMem.Mcp; do
+      if dotnet tool uninstall -g "$tool" >/dev/null 2>&1; then
+        note "removed the $tool tool"
+      fi
+    done
+  fi
   exit 0
 fi
 
@@ -116,9 +142,9 @@ find_dotnet() {
   return 1
 }
 
-$HELP || { printf '\n%s\n' "${BOLD}OllMem installer${RESET}"; info "Checking dependencies"; }
+printf '\n%s\n' "${BOLD}OllMem installer${RESET}"; info "Checking dependencies"
 if find_dotnet; then
-  $HELP || note ".NET 10 SDK found ($DOTNET)"
+  note ".NET 10 SDK found ($DOTNET)"
 else
   warn ".NET 10 SDK not found"
   if confirm "Install the .NET 10 SDK into ~/.dotnet now?"; then
@@ -149,7 +175,7 @@ if [ -z "$FEED" ]; then
   trap 'rm -rf "$FEED"' EXIT
   # A version of its own each time, so a re-run always updates the tools.
   VERSION="0.0.0-local.$(date -u +%Y%m%d%H%M%S)"
-  $HELP || info "Building OllMem (dotnet pack, first run downloads packages)"
+  info "Building OllMem (dotnet pack, first run downloads packages)"
   for project in OllMem.Mcp OllMem.Api; do
     "$DOTNET" pack "$REPO_ROOT/src/$project" -c Release -o "$FEED" -p:Version="$VERSION" --nologo -v quiet >/dev/null \
       || die "building $project failed"
@@ -158,19 +184,21 @@ fi
 
 tool_install() { # PACKAGE — install, or update to this build
   local action=install
-  "$DOTNET" tool list -g | grep -qi "^$1 " && action=update
+  # Not grep -q: under pipefail its early exit can SIGPIPE dotnet (see find_dotnet).
+  "$DOTNET" tool list -g | grep -i "^$1 " >/dev/null && action=update
   "$DOTNET" tool "$action" -g "$1" --add-source "$FEED" ${VERSION:+--version "$VERSION"} >/dev/null
 }
 
 tool_install OllMem.Mcp || die "could not install the OllMem.Mcp tool"
-# The API tool only when it is there already; setup installs it when you choose the API.
+# The API tool is updated when it is there; setup installs it (from $FEED) only
+# when you choose the API.
 if [ -x "$TOOLS_DIR/ollmem-api" ]; then
-  tool_install OllMem.Api || warn "could not update the OllMem.Api tool"
+  tool_install OllMem.Api || die "could not update the OllMem.Api tool (is the API running? stop it and re-run)"
 fi
-$HELP || note "ollmem-mcp ${VERSION} installed in $TOOLS_DIR"
+note "ollmem-mcp ${VERSION} installed in $TOOLS_DIR"
 case ":$PATH:" in
   *":$TOOLS_DIR:"*) ;;
-  *) $HELP || note "$TOOLS_DIR is not on your PATH — add: export PATH=\"\$PATH:$TOOLS_DIR\"" ;;
+  *) note "$TOOLS_DIR is not on your PATH — add: export PATH=\"\$PATH:$TOOLS_DIR\"" ;;
 esac
 
 # ---------------------------------------------------------------------------
@@ -178,7 +206,8 @@ esac
 # ---------------------------------------------------------------------------
 
 # The tools find a ~/.dotnet runtime through DOTNET_ROOT (setup bakes it into the launchers).
-case "$DOTNET" in "$HOME/.dotnet/"*) export DOTNET_ROOT="$HOME/.dotnet" ;; esac
+# Setup itself runs `dotnet tool`, so that dotnet has to be on PATH too.
+case "$DOTNET" in "$HOME/.dotnet/"*) export DOTNET_ROOT="$HOME/.dotnet" PATH="$HOME/.dotnet:$PATH" ;; esac
 
 code=0
 "$TOOLS_DIR/ollmem-mcp" setup --add-source "$FEED" "$@" < "$TTY" || code=$?

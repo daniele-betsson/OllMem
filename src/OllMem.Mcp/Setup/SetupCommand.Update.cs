@@ -17,7 +17,8 @@ internal sealed partial class SetupCommand
     [GeneratedRegex("^(# Matching:|# Models:|# Embeddings: in-process|OLLMEM_OLLAMA(_[A-Z_]*)?=|OllMem__Ollama__|OLLMEM_ONNX_[A-Z_]*=|OllMem__Onnx__|OLLMEM_LLAMACPP_[A-Z_]*=|OllMem__LlamaCpp__)")]
     private static partial Regex ModelLine();
 
-    [GeneratedRegex(@"hook session-start( --client [a-z]+)? --owner ('[^']*'|[^"" ]*)")]
+    // The owner word as InstallHooksCommand.Quote writes it, read from the decoded command.
+    [GeneratedRegex(@"hook session-start( --client [a-z]+)? --owner ('(?:[^']|'\\'')*'|""[^""]*""|\S+)")]
     private static partial Regex HookOwner();
 
     private async Task<int> UpdateAsync()
@@ -50,12 +51,19 @@ internal sealed partial class SetupCommand
         // ---- Components: offer the API when it's missing (it serves the /graph dashboard).
         var addApi = opt.Add is "api" or "both" && !haveApi;
         var addMcp = opt.Add is "mcp" or "both" && !haveMcp;
-        if (!haveApi && !addApi && !ui.NonInteractive)
+        if (addApi && !CanGetApiTool())
+        {
+            ExplainMissingApiTool();
+            throw ui.Die("the HTTP API can't be added from here");
+        }
+
+        // Not the default: an installation without the API usually chose that.
+        if (!haveApi && !addApi && !ui.NonInteractive && CanGetApiTool())
         {
             ui.Line();
-            ui.Note("This installation has no HTTP API. New OllMem versions include a browser");
-            ui.Note("dashboard (http://localhost:<port>/graph) that is served by the API.");
-            addApi = ui.Confirm("Add the HTTP API so you get the dashboard?");
+            ui.Note("This installation has no HTTP API: a local web server with the browser dashboard");
+            ui.Note("(/graph), the admin panel and REST for your own apps. AI tools don't need it.");
+            addApi = ui.Confirm("Add the HTTP API?", false);
         }
 
         var env = ReadEnv(envFile);
@@ -95,7 +103,7 @@ internal sealed partial class SetupCommand
         var apiTool = "";
         if (buildApi)
         {
-            apiTool = await EnsureApiToolAsync() ?? "";
+            apiTool = await EnsureApiToolAsync(ask: !addApi) ?? "";
             if (apiTool.Length == 0)
             {
                 buildApi = false;
@@ -127,17 +135,12 @@ internal sealed partial class SetupCommand
         var self = SetupPaths.Self();
         var mcpLauncher = buildMcp ? WriteLauncher(bin, "ollmem-mcp", self.File, self.Args, envFile, "Starts the OllMem MCP server (stdio)") : "";
         var apiLauncher = buildApi ? WriteLauncher(bin, "ollmem-api", apiTool, [], envFile, "Starts the OllMem HTTP API") : "";
-        if (Directory.Exists(Path.Combine(prefix, "app")))
-        {
-            Directory.Delete(Path.Combine(prefix, "app"), recursive: true);
-            ui.Note("removed the old build output (app/) — the launchers run the installed tools now");
-        }
+        RemoveOldBuild(ui, prefix, buildApi, buildMcp);
 
         // Mirror the PATH choice made at install time: if any launcher of this
         // installation is already linked into ~/.local/bin, keep the set complete.
         var localBin = Path.Combine(SetupPaths.Home, ".local", "bin");
-        var linked = new[] { "ollmem-api", "ollmem-mcp" }.Any(n =>
-            new FileInfo(Path.Combine(localBin, n)).LinkTarget is { } t && Path.GetFullPath(t).StartsWith(prefix + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+        var linked = new[] { "ollmem-api", "ollmem-mcp" }.Any(n => LinksInto(Path.Combine(localBin, n), prefix));
         if (linked)
         {
             if (buildApi)
@@ -158,7 +161,11 @@ internal sealed partial class SetupCommand
             foreach (var client in HookClientNames.Where(HookWanted))
             {
                 var label = HookLabel(client);
-                if (HookInstalled(client))
+                if (HookInstalled(client) && !HookRunsInstallation(client, prefix))
+                {
+                    hooksState.Add($"{label}: left as they are (they run another OllMem installation)");
+                }
+                else if (HookInstalled(client))
                 {
                     owner ??= opt.HooksOwner ?? Environment.UserName;
                     ui.Line();
@@ -204,7 +211,7 @@ internal sealed partial class SetupCommand
         }
 
         // ---- Restart a running API service so the update takes effect immediately.
-        var apiRestarted = buildApi && await ServiceCommand.RestartIfRunningAsync(ui, prefix, apiLauncher);
+        var apiRestarted = buildApi && await ServiceCommand.RestartIfRunningAsync(ui, prefix, apiLauncher, apiPort);
         if (buildApi && !apiRestarted && haveApi && await ServiceCommand.HealthyAsync(apiPort))
             ui.Warn($"an ollmem-api is running on port {apiPort} outside a service — restart it yourself to pick up the update");
 
@@ -279,7 +286,37 @@ internal sealed partial class SetupCommand
             ui.Note("                      open it in a browser to explore your memory graph");
         }
 
+        SetupPaths.RecordInstallation(prefix);
         return 0;
+    }
+
+    /// <summary>
+    /// An install.sh that built from source ran app/api and app/mcp. Each goes once its
+    /// launcher runs the installed tool; one whose launcher wasn't rewritten (the API
+    /// tool could not be installed) stays, or that launcher would point at nothing.
+    /// </summary>
+    internal static void RemoveOldBuild(SetupConsole ui, string prefix, bool apiRewritten, bool mcpRewritten)
+    {
+        var app = Path.Combine(prefix, "app");
+        if (!Directory.Exists(app))
+            return;
+
+        foreach (var (component, rewritten) in new[] { ("api", apiRewritten), ("mcp", mcpRewritten) })
+        {
+            var dir = Path.Combine(app, component);
+            if (!Directory.Exists(dir))
+                continue;
+            if (rewritten)
+                Directory.Delete(dir, recursive: true);
+            else
+                ui.Note($"kept the old build of the {(component == "api" ? "HTTP API" : "MCP server")} ({dir}): its launcher still runs it");
+        }
+
+        if (!Directory.EnumerateFileSystemEntries(app).Any())
+        {
+            Directory.Delete(app);
+            ui.Note("removed the old build output (app/) — the launchers run the installed tools now");
+        }
     }
 
     private static Dictionary<string, string> ReadEnv(string envFile) =>
@@ -328,11 +365,25 @@ internal sealed partial class SetupCommand
         {
             if (!HookInstalled(client))
                 continue;
-            if (HookOwner().Match(File.ReadAllText(HookFile(client))) is { Success: true } m)
-                return m.Groups[2].Value.Trim('\'');
+            foreach (var command in SessionStartCommands(File.ReadAllText(HookFile(client))))
+            {
+                if (HookOwnerOf(command) is { } found)
+                    return found;
+            }
         }
 
         return null;
+    }
+
+    /// <summary>The --owner of a session-start hook command, unquoted; null when it has none.</summary>
+    internal static string? HookOwnerOf(string command)
+    {
+        if (HookOwner().Match(command) is not { Success: true } m)
+            return null;
+        var word = m.Groups[2].Value;
+        return word.Length >= 2 && word[0] == '\'' && word[^1] == '\'' ? word[1..^1].Replace("'\\''", "'")
+            : word.Length >= 2 && word[0] == '"' && word[^1] == '"' ? word[1..^1]
+            : word;
     }
 
     private static string ToolVersion() =>

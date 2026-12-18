@@ -7,7 +7,7 @@ fact flows through it.
 ## Solution layout
 
 ```
-OllMem.sln
+OllMem.slnx
 ├─ src/
 │  ├─ OllMem.Core/                 Domain + all engine services (no web deps)
 │  │  ├─ Domain/                  MemoryNode, GraphEdge, Namespace, MemoryScope, OwnerLink…
@@ -38,11 +38,43 @@ OllMem.sln
 ├─ bench/
 │  └─ OllMem.Bench/                Benchmark harness: drives ollmem-mcp over JSON-RPC
 └─ tests/
-   └─ OllMem.Core.Tests/           xUnit unit + API integration tests
+   ├─ OllMem.Core.Tests/           xUnit unit + API integration tests
+   └─ OllMem.Mcp.Tests/            xUnit tests of ollmem-mcp setup / service (Setup/)
 ```
 
 `OllMem.Core` has no web or storage-technology dependencies; everything
 technology-specific lives in the satellite projects and plugs in via DI.
+
+## The installer
+
+The installer is C#, in `src/OllMem.Mcp/Setup/`, so it is the same on macOS,
+Linux and Windows. The scripts at the repository root only get it running:
+
+| Script | What it does itself | Then runs |
+|--------|---------------------|-----------|
+| `install.sh`, `install.ps1` | Check for the .NET 10 SDK, pack `OllMem.Mcp` and `OllMem.Api` from the checkout, install the `ollmem-mcp` tool | `ollmem-mcp setup` |
+| `update.sh` (`install.ps1 --update`) | Offer `git pull` (`update.sh` only), pack again, update the tools that are installed | `ollmem-mcp setup --update` |
+| `service.sh` | Nothing | `ollmem-mcp service` |
+
+- **Packages.** A build from a checkout gets the version
+  `0.0.0-local.<UTC time>` and goes into a temporary package folder, passed to
+  setup as `--add-source` and deleted when the script ends. `install.sh` and
+  `update.sh` use an existing folder of packages instead when
+  `OLLMEM_TOOL_SOURCE` (and `OLLMEM_TOOL_VERSION`) are set.
+- **The API tool is optional.** The scripts update `ollmem-api` if it is
+  installed, but only setup installs it, when the API is chosen. Because the
+  package folder is gone afterwards, a checkout build of `ollmem-mcp setup` run
+  on its own can't install the API; it says so and points at
+  `./update.sh --add api`.
+- **An installation is a folder** (`--prefix`, default `~/.ollmem`) with
+  `ollmem.env` and launchers in `bin/` that set `OLLMEM_ENV_FILE`. The tools are
+  shared by all of them. Setup keeps a list of installations in the per-user
+  data folder (`ollmem-mcp setup --installations` prints it). Uninstalling
+  removes only the login service, MCP client entries, hooks and links that run
+  that installation, and the tools go with the last one.
+- **The login service** (`ApiService`) is a launchd agent, a systemd user unit
+  or a Windows scheduled task. `OLLMEM_SERVICE_SUFFIX` renames it, so a test
+  installation never touches a real one.
 
 ## The component model: interfaces + `TryAdd*`
 

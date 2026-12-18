@@ -136,24 +136,49 @@ internal sealed class McpClients(SetupConsole ui)
         SetupPaths.Restrict(path);
     }
 
-    /// <summary>Takes OllMem out of every client config (uninstall).</summary>
-    public async Task UnregisterAsync()
+    /// <summary>
+    /// Takes OllMem out of every client config (uninstall) — only where the 'ollmem'
+    /// server runs the installation at <paramref name="prefix"/>, so uninstalling one
+    /// installation leaves another's registrations alone.
+    /// </summary>
+    public async Task UnregisterAsync(string prefix)
     {
         foreach (var file in new[] { SetupPaths.ClaudeDesktopConfig, SetupPaths.CursorMcpConfig, SetupPaths.CopilotMcpConfig, SetupPaths.GeminiConfig })
         {
-            if (File.Exists(file) && !await EditJsonAsync(file, root => Remove(root, "mcpServers")))
+            if (File.Exists(file) && !await EditJsonAsync(file, root => Remove(root, "mcpServers", prefix)))
                 ui.Warn($"could not update {file} — remove the 'ollmem' entry manually");
         }
 
         var vsCode = Path.Combine(SetupPaths.VsCodeUserDir, "mcp.json");
-        if (File.Exists(vsCode) && !await EditJsonAsync(vsCode, root => Remove(root, "servers")))
+        if (File.Exists(vsCode) && !await EditJsonAsync(vsCode, root => Remove(root, "servers", prefix)))
             ui.Warn($"could not update {vsCode} — remove the 'ollmem' entry manually");
 
         if (SetupConsole.OnPath("claude"))
-            await SetupConsole.RunAsync("claude", ["mcp", "remove", "-s", "user", "ollmem"]);
+        {
+            var (code, output) = await SetupConsole.RunAsync("claude", ["mcp", "get", "ollmem"]);
+            if (code == 0 && ClaudeCodeEntry(output) is var (command, envFile) && SetupPaths.RunsInstallation(command, envFile, prefix))
+                await SetupConsole.RunAsync("claude", ["mcp", "remove", "-s", "user", "ollmem"]);
+        }
 
-        if (!CodexRemove())
+        if (!CodexRemove(prefix))
             ui.Warn($"could not update {SetupPaths.CodexConfig} — remove the [mcp_servers.ollmem] table manually");
+    }
+
+    /// <summary>The command and OLLMEM_ENV_FILE of <c>claude mcp get ollmem</c>'s answer.</summary>
+    internal static (string Command, string? EnvFile) ClaudeCodeEntry(string output)
+    {
+        string command = "";
+        string? envFile = null;
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith("Command:", StringComparison.Ordinal))
+                command = line["Command:".Length..].Trim();
+            else if (line.StartsWith("OLLMEM_ENV_FILE=", StringComparison.Ordinal))
+                envFile = line["OLLMEM_ENV_FILE=".Length..].Trim();
+        }
+
+        return (command, envFile);
     }
 
     // ---------------------------------------------------------------- clients
@@ -199,10 +224,20 @@ internal sealed class McpClients(SetupConsole ui)
             ui.Warn($"claude mcp add failed — run it yourself: claude mcp add -s user ollmem {command}");
     }
 
-    private static void Remove(JsonObject root, string serversKey)
+    private static void Remove(JsonObject root, string serversKey, string prefix)
     {
-        if (root[serversKey] is JsonObject servers)
+        if (root[serversKey] is JsonObject servers && servers["ollmem"] is JsonObject entry && RunsInstallation(entry, prefix))
             servers.Remove("ollmem");
+    }
+
+    /// <summary>Whether a JSON server entry starts the installation at <paramref name="prefix"/>.</summary>
+    internal static bool RunsInstallation(JsonObject entry, string prefix)
+    {
+        var command = entry["command"]?.GetValueKind() == JsonValueKind.String ? entry["command"]!.GetValue<string>() : "";
+        var envFile = entry["env"] is JsonObject env && env["OLLMEM_ENV_FILE"]?.GetValueKind() == JsonValueKind.String
+            ? env["OLLMEM_ENV_FILE"]!.GetValue<string>()
+            : null;
+        return SetupPaths.RunsInstallation(command, envFile, prefix);
     }
 
     /// <summary>
@@ -244,8 +279,9 @@ internal sealed class McpClients(SetupConsole ui)
     // ------------------------------------------------------------------ Codex
 
     // Codex keeps its MCP servers in TOML ([mcp_servers.NAME] tables). CodexAdd
-    // appends the table unless one is there already; CodexRemove deletes it (and
-    // its sub-tables such as [mcp_servers.ollmem.env]). Both keep a .bak.
+    // appends the table, replacing one that starts something else (another
+    // installation, an older launcher); CodexRemove deletes it (and its sub-tables
+    // such as [mcp_servers.ollmem.env]). Both keep a .bak.
     private static bool CodexAdd(string command, IReadOnlyDictionary<string, string>? env)
     {
         var file = SetupPaths.CodexConfig;
@@ -253,7 +289,15 @@ internal sealed class McpClients(SetupConsole ui)
         {
             var existing = File.Exists(file) ? File.ReadAllText(file) : "";
             if (existing.Split('\n').Any(l => l.TrimEnd('\r') == "[mcp_servers.ollmem]"))
-                return true;
+            {
+                var (oldCommand, oldEnvFile) = CodexEntry(existing.Split('\n'));
+                if (oldCommand == command && oldEnvFile == env?.GetValueOrDefault("OLLMEM_ENV_FILE"))
+                    return true;
+                if (!CodexRemove(prefix: null))
+                    return false;
+                existing = File.ReadAllText(file);
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             if (File.Exists(file))
                 File.Copy(file, file + ".bak", overwrite: true);
@@ -270,13 +314,14 @@ internal sealed class McpClients(SetupConsole ui)
             File.AppendAllText(file, table);
             return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
     }
 
-    private static bool CodexRemove()
+    /// <summary>Removes the ollmem tables when they start the installation at <paramref name="prefix"/> (null: whatever they start).</summary>
+    private static bool CodexRemove(string? prefix)
     {
         var file = SetupPaths.CodexConfig;
         if (!File.Exists(file))
@@ -285,6 +330,9 @@ internal sealed class McpClients(SetupConsole ui)
         static bool IsOllMemTable(string l) => l.StartsWith("[mcp_servers.ollmem]", StringComparison.Ordinal)
                                                || l.StartsWith("[mcp_servers.ollmem.", StringComparison.Ordinal);
         if (!lines.Any(IsOllMemTable))
+            return true;
+        var (command, envFile) = CodexEntry(lines);
+        if (prefix is not null && !SetupPaths.RunsInstallation(command, envFile, prefix))
             return true;
         try
         {
@@ -303,11 +351,45 @@ internal sealed class McpClients(SetupConsole ui)
             SetupPaths.Restrict(file);
             return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
     }
+
+    /// <summary>The command and OLLMEM_ENV_FILE of the [mcp_servers.ollmem] tables (basic strings, as CodexAdd writes them).</summary>
+    internal static (string Command, string? EnvFile) CodexEntry(IEnumerable<string> lines)
+    {
+        string command = "";
+        string? envFile = null;
+        string? table = null;
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim();
+            if (line.StartsWith('['))
+            {
+                table = line;
+                continue;
+            }
+
+            var eq = line.IndexOf('=');
+            if (eq <= 0)
+                continue;
+            var key = line[..eq].Trim();
+            var value = TomlUnescape(line[(eq + 1)..].Trim());
+            if (table == "[mcp_servers.ollmem]" && key == "command")
+                command = value;
+            else if (table == "[mcp_servers.ollmem.env]" && key == "OLLMEM_ENV_FILE")
+                envFile = value;
+        }
+
+        return (command, envFile);
+    }
+
+    private static string TomlUnescape(string value) =>
+        value.Length >= 2 && value[0] == '"' && value[^1] == '"'
+            ? value[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\")
+            : value.Length >= 2 && value[0] == '\'' && value[^1] == '\'' ? value[1..^1] : value;
 
     private static string TomlEscape(string value) => value.Replace("\\", "\\\\").Replace("\"", "\\\"");
 }

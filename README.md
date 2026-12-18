@@ -20,8 +20,8 @@ including one Ollama already downloaded: `OLLMEM_LLAMACPP_MODEL='ollama:llama3.2
 
 ## Quick start
 
-**Guided install** — one script asks how you want to use OllMem (MCP or HTTP
-API), which models to use (on an Ollama server, in-process with no server,
+**Guided install** — one script asks how you want to use OllMem (the MCP
+server, the HTTP API or both), which models to use (on an Ollama server, in-process with no server,
 a mix of both, or simple keyword matching), where memories should
 live (SQLite / git-synced / Google Cloud Firestore / in-memory), then installs
 dependencies, builds everything, writes the configuration, smoke-tests the
@@ -36,6 +36,7 @@ and cloud agent. It works on macOS, Linux and Windows:
 ./install.sh --help       # every question is also a flag; --yes never prompts
 ./install.sh --uninstall  # removes it again
 ./update.sh               # update an existing installation to the current source
+./update.sh --add api     # add the HTTP API to an MCP-only installation
 ./update.sh --models      # switch models later (Ollama, in-process, simple), re-embedding if needed
 ./service.sh              # run the HTTP API as a login service (starts automatically)
 
@@ -44,11 +45,22 @@ and cloud agent. It works on macOS, Linux and Windows:
              --firestore-project my-project --deploy-firebase
 ```
 
+On Windows the same flags go to `.\install.ps1`, which also updates
+(`.\install.ps1 --update`, with `--add api` or `--models` if you like);
+`ollmem-mcp service` stands in for `./service.sh`.
+
 The script builds OllMem as two .NET tools, `ollmem-mcp` (the MCP server and
 the command line) and `ollmem-api` (the HTTP API), then hands over to
 `ollmem-mcp setup`, which does the asking. Once installed, the tools work on
 their own from anywhere: `ollmem-mcp setup` asks again, `ollmem-mcp setup
 --uninstall` removes it, and `ollmem-mcp service` manages the login service.
+Each tool takes about 1 GB on disk. `ollmem-api` is installed only if you choose
+the API; see
+[adding or removing the HTTP API](docs/user-guide/getting-started.md#adding-or-removing-the-http-api).
+
+Several installations (`--prefix`) can share the tools: uninstalling one leaves
+the others' login service, MCP client entries and agent hooks alone, and
+`./install.sh --uninstall` removes the tools only with the last installation.
 
 Or by hand:
 
@@ -131,7 +143,7 @@ For developers:
 ## Solution layout
 
 ```
-OllMem.sln
+OllMem.slnx
 ├─ src/
 │  ├─ OllMem.Core/            Domain + engine services (no web deps)
 │  ├─ OllMem.Models.Ollama/   Free open-source model backend (local Ollama)
@@ -145,5 +157,6 @@ OllMem.sln
 │  └─ OllMem.Mcp/             MCP server (stdio) + trust/export/import/migrate commands
 ├─ bench/                     Benchmark harness (drives ollmem-mcp over JSON-RPC)
 └─ tests/
-   └─ OllMem.Core.Tests/      xUnit unit + API integration tests
+   ├─ OllMem.Core.Tests/      xUnit unit + API integration tests
+   └─ OllMem.Mcp.Tests/       xUnit tests of ollmem-mcp setup / service
 ```

@@ -217,6 +217,16 @@ public sealed class InstallHooksCommandTests : IDisposable
     public void Quote_only_wraps_words_the_shell_would_split(string word, string expected) =>
         Assert.Equal(expected, InstallHooksCommand.Quote(word));
 
+    // On Windows an agent may run a hook through cmd, which has no single quotes;
+    // bash keeps a backslash before a letter inside double quotes.
+    [Theory]
+    [InlineData(@"C:\Program Files\ollmem-mcp.exe", "\"C:\\Program Files\\ollmem-mcp.exe\"")]
+    [InlineData(@"C:\tools\ollmem-mcp.exe", "\"C:\\tools\\ollmem-mcp.exe\"")]
+    [InlineData("jo smith", "\"jo smith\"")]
+    [InlineData("ollmem-mcp", "ollmem-mcp")]
+    public void Quote_on_windows_uses_double_quotes(string word, string expected) =>
+        Assert.Equal(expected, InstallHooksCommand.Quote(word, windows: true));
+
     public void Dispose()
     {
         if (Directory.Exists(_root))
