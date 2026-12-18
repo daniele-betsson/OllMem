@@ -49,7 +49,7 @@ public sealed class InstallHooksCommandTests : IDisposable
         Assert.Equal("command", start["hooks"]![0]!["type"]!.GetValue<string>());
 
         var pre = hooks["PreToolUse"]![0]!.AsObject();
-        Assert.Equal("Edit|Write|MultiEdit|Bash", pre["matcher"]!.GetValue<string>());
+        Assert.Equal("Edit|Write|MultiEdit|Bash|PowerShell", pre["matcher"]!.GetValue<string>());
         Assert.Equal(10, pre["hooks"]![0]!["timeout"]!.GetValue<int>());
 
         var end = hooks["SessionEnd"]![0]!.AsObject();

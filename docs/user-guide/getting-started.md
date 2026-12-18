@@ -2,31 +2,37 @@
 
 Five minutes from zero to your first stored memory.
 
-> **Prefer a guided setup?** Run `./install.sh` from the repository root. It
-> asks how you want to use OllMem (MCP server or HTTP API), which models to
+> **Prefer a guided setup?** Run `./install.sh` from the repository root
+> (on Windows, `.\install.ps1` in PowerShell). It builds OllMem as two .NET
+> tools — `ollmem-mcp` and `ollmem-api` — and hands over to `ollmem-mcp setup`,
+> which asks how you want to use OllMem (MCP server or HTTP API), which models to
 > use — on an Ollama server, in-process with no server (ONNX embeddings and a
 > llama.cpp chat model, for machines where Ollama can't run), a mix, or simple
 > keyword matching — and where memories should live (SQLite,
 > git-synced, Google Cloud Firestore, or in-memory) — then installs the
-> dependencies, builds OllMem, generates the master encryption key, writes all
+> dependencies, generates the master encryption key, writes all
 > configuration and launchers into `~/.ollmem`, smoke-tests the result, and can
 > register the MCP server with your AI tools (Claude Desktop, Claude Code,
 > Cursor, VS Code / GitHub Copilot, the Copilot CLI, Gemini CLI), symlink the
 > launchers into `~/.local/bin`, install OllMem's [agent
 > hooks](usage.md#agent-hooks) for Claude Code, Cursor, the Copilot CLI and
 > the Gemini CLI (a memory briefing at session start, a dead-end guard,
-> extraction at session end), and set the API up as a login service. With
+> extraction at session end), and set the API up as a login service (a
+> launchd agent, a systemd user service, or a scheduled task on Windows). With
 > Firestore persistence it can also deploy the API itself to Firebase (Cloud
 > Run + Firebase Hosting), so your memory is reachable from every machine —
 > `./install.sh --persistence firestore --deploy-firebase`. Re-running it is
 > safe (your key and memories are kept), every question is also a flag
 > (`./install.sh --help`), and `./install.sh --uninstall` removes it again.
+> Once installed, `ollmem-mcp setup` works from anywhere: it asks again (or
+> `ollmem-mcp setup --uninstall` removes it).
 > The steps below do the same thing by hand.
 
 > **Already installed?** Get new features (like the [browser graph
 > dashboard](usage.md#see-the-graph-in-your-browser-graph)) with `git pull`
-> followed by `./update.sh`. It rebuilds your existing installation from the
-> current source without touching your configuration, master key, or stored
+> followed by `./update.sh` (on Windows, `.\install.ps1 --update`). It rebuilds
+> the tools from the current source and brings your existing installation up to
+> them without touching your configuration, master key, or stored
 > memories, restarts the API service if one is running, and can add a
 > component your original install skipped — an MCP-only installation is
 > offered the HTTP API, which serves the dashboard, and agents found without
@@ -39,7 +45,8 @@ Five minutes from zero to your first stored memory.
 > To keep the API running in the background and start it at every login, run
 > `./service.sh` — it installs a launchd agent (macOS) or systemd user
 > service (Linux), and also gives you `status`, `restart`, `logs`, and
-> `uninstall` subcommands.
+> `uninstall` subcommands. On Windows (or anywhere), `ollmem-mcp service`
+> does the same with a scheduled task at logon.
 
 ## 1. What you need
 

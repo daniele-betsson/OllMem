@@ -33,7 +33,8 @@ OllMem.sln
 │  │                               admin panel at /admin (Admin/, wwwroot/admin.html)
 │  ├─ OllMem.Mcp.Tools/            The ollmem_* MCP tools, shared by stdio and HTTP
 │  └─ OllMem.Mcp/                  Stdio MCP server + person-facing commands (trust,
-│                                  skills, export, import, migrate, hook, install-hooks)
+│                                  skills, export, import, migrate, hook, install-hooks,
+│                                  and setup / service: the installer, Setup/)
 ├─ bench/
 │  └─ OllMem.Bench/                Benchmark harness: drives ollmem-mcp over JSON-RPC
 └─ tests/

@@ -29,10 +29,10 @@ result, and can register the MCP server with Claude Desktop, Claude Code,
 Cursor, VS Code (GitHub Copilot), the GitHub Copilot CLI/desktop app, the
 Gemini CLI and Codex. With Firestore persistence it can also deploy the API to Firebase
 (Cloud Run + Firebase Hosting), so your memory is reachable from every machine
-and cloud agent:
+and cloud agent. It works on macOS, Linux and Windows:
 
 ```bash
-./install.sh              # interactive
+./install.sh              # interactive (on Windows: .\install.ps1)
 ./install.sh --help       # every question is also a flag; --yes never prompts
 ./install.sh --uninstall  # removes it again
 ./update.sh               # update an existing installation to the current source
@@ -43,6 +43,12 @@ and cloud agent:
 ./install.sh --mode both --matching simple --persistence firestore \
              --firestore-project my-project --deploy-firebase
 ```
+
+The script builds OllMem as two .NET tools, `ollmem-mcp` (the MCP server and
+the command line) and `ollmem-api` (the HTTP API), then hands over to
+`ollmem-mcp setup`, which does the asking. Once installed, the tools work on
+their own from anywhere: `ollmem-mcp setup` asks again, `ollmem-mcp setup
+--uninstall` removes it, and `ollmem-mcp service` manages the login service.
 
 Or by hand:
 

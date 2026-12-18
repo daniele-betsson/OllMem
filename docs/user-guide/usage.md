@@ -531,7 +531,7 @@ Each agent's events, tools and files:
 
 | Agent | Events | Tools checked | Transcript | Consolidates into |
 |-------|--------|---------------|------------|-------------------|
-| Claude Code | `SessionStart`, `PreToolUse`, `SessionEnd` | `Bash`, `Edit`, `Write`, `MultiEdit` | `transcript_path` (JSONL) | `agent/claude-code` |
+| Claude Code | `SessionStart`, `PreToolUse`, `SessionEnd` | `Bash`, `PowerShell`, `Edit`, `Write`, `MultiEdit` | `transcript_path` (JSONL) | `agent/claude-code` |
 | Cursor | `sessionStart`, `preToolUse`, `sessionEnd` | `Shell`, `Write` (and `Edit`, `MultiEdit`, `StrReplace` if it sends them) | `transcript_path` (JSONL) | `agent/cursor` |
 | GitHub Copilot CLI | `sessionStart`, `preToolUse`, `sessionEnd` | `bash`, `powershell`, `edit`, `create`, `str_replace`, `apply_patch` | `~/.copilot/session-state/<session>/events.jsonl` | `agent/copilot-cli` |
 | Gemini CLI | `SessionStart`, `BeforeTool`, `SessionEnd` | `run_shell_command`, `write_file`, `replace` | `transcript_path` (best effort: the format isn't documented) | `agent/gemini-cli` |

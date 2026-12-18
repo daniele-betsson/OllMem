@@ -54,7 +54,7 @@ public sealed class HookCommand(
     // Shell tools are judged by their command; file tools by everything they
     // write (but not what they replace). Names cover every supported agent.
     private static readonly HashSet<string> ShellTools =
-        new(StringComparer.Ordinal) { "Bash", "Shell", "bash", "powershell", "run_shell_command" };
+        new(StringComparer.Ordinal) { "Bash", "PowerShell", "Shell", "bash", "powershell", "run_shell_command" };
 
     private static readonly HashSet<string> FileTools = new(StringComparer.Ordinal)
     {

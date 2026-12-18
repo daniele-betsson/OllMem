@@ -26,6 +26,11 @@ internal sealed class GitCli
         var psi = new ProcessStartInfo("git")
         {
             WorkingDirectory = _workingDirectory,
+            // git must not inherit our stdin: in the MCP server that is the
+            // JSON-RPC pipe, and on Windows Git's MSYS runtime blocks on an
+            // inherited pipe until it closes, so every git call would hang until
+            // the client exits. Give it its own stdin and close it at once.
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -40,6 +45,7 @@ internal sealed class GitCli
 
         using var process = Process.Start(psi)
             ?? throw new InvalidOperationException("Failed to start 'git'. Is git installed and on PATH?");
+        process.StandardInput.Close();
 
         var stdout = process.StandardOutput.ReadToEndAsync(ct);
         var stderr = process.StandardError.ReadToEndAsync(ct);

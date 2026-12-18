@@ -16,6 +16,10 @@ using OllMem.Storage.Sqlite;
 // Mcp/McpEndpoint.cs), the admin panel at /admin (Admin/AdminEndpoints.cs)
 // and the graph visualizer at /graph. docs/developer-guide/remote-access.md
 // describes how each is authenticated.
+// Started directly (a .NET global tool, a login task) rather than by a launcher
+// that sources ollmem.env: read it here. Variables already set win.
+OllMem.Core.Configuration.OllMemEnvFile.Load();
+
 var builder = WebApplication.CreateBuilder(args);
 
 // API options (OllMem:RequireSignature, OllMem:MaxClockSkewSeconds).

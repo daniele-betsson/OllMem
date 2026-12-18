@@ -19,6 +19,14 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+
+    <!-- A .NET global tool: dotnet tool install -g OllMem.Api puts ollmem-api on PATH on every OS. -->
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>ollmem-api</ToolCommandName>
+    <PackageId>OllMem.Api</PackageId>
+    <Version>0.1.0</Version>
+    <Description>OllMem HTTP API: REST under /v1, remote MCP at /mcp, admin panel and graph dashboard.</Description>
   </PropertyGroup>
 
 </Project>

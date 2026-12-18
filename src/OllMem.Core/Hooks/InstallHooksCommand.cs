@@ -63,7 +63,7 @@ public sealed partial class InstallHooksCommand(TextWriter output, string homeDi
     internal static readonly IReadOnlyList<Entry> Entries =
     [
         new("SessionStart", null, HookCommand.SessionStart, 15),
-        new("PreToolUse", "Edit|Write|MultiEdit|Bash", HookCommand.PreToolUse, 10),
+        new("PreToolUse", "Edit|Write|MultiEdit|Bash|PowerShell", HookCommand.PreToolUse, 10),
         new("SessionEnd", null, HookCommand.SessionEnd, 60),
     ];
 

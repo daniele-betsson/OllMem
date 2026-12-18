@@ -21,6 +21,13 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+
+    <!-- A .NET global tool: dotnet tool install -g OllMem.Mcp puts ollmem-mcp on PATH on every OS. -->
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>ollmem-mcp</ToolCommandName>
+    <PackageId>OllMem.Mcp</PackageId>
+    <Version>0.1.0</Version>
+    <Description>OllMem MCP server and command line (setup, hooks, models, trust, export/import).</Description>
   </PropertyGroup>
 
 </Project>
